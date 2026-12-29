@@ -1,0 +1,8 @@
+// Nominal die temperature, in tenths of a degree Celsius.
+// The reference voltage and individual sensor offset affect accuracy.
+let sensor = Adc::temp();
+loop {
+    let uv = (sensor.read() * 33000 / 4095) * 100;
+    print(270 - (uv - 706000) * 10 / 1721);
+    sleep(1000);
+}

@@ -1,0 +1,30 @@
+// Input stays in the common small-integer range on 32-bit machines.
+fn mix(n) {
+    let mut acc = 17;
+    for i in 0..n {
+        acc = ((acc * 31) ^ i) & 65535;
+    }
+    acc
+}
+
+fn step(n) { (n * 7 + 3) & 65535 }
+
+fn calls(n) {
+    let mut acc = 1;
+    for i in 0..n { acc = step(acc); }
+    acc
+}
+
+let n = 20_000;
+for pass in 0..12 {
+    let start = micros();
+    let a = mix(n);
+    let elapsed = micros() - start;
+    print(a);
+    print(elapsed);
+    let start = micros();
+    let b = calls(n);
+    let elapsed = micros() - start;
+    print(b);
+    print(elapsed);
+}

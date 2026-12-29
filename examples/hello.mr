@@ -1,0 +1,10 @@
+fn square(n) { n * n }
+
+print("Hello, microRust!");
+let led = Pin::led();
+for n in 1..5 {
+    print(square(n));
+    led.toggle();
+    sleep(100);
+}
+led.off();

@@ -1,0 +1,5 @@
+let led = Pin::led();
+loop {
+    led.toggle();
+    sleep(500);
+}

@@ -1,0 +1,31 @@
+[workspace]
+members = ["firmware"]
+default-members = ["."]
+resolver = "3"
+
+[package]
+name = "microrust"
+version = "0.1.0"
+edition = "2024"
+description = "Interactive Rust-style scripting on Raspberry Pi Pico"
+repository = "https://github.com/Z440-prod/microrust"
+publish = false
+
+[features]
+default = ["host"]
+host = ["dep:serialport", "dep:ctrlc"]
+
+[dependencies]
+heapless = "0.9"
+embedded-storage = "0.3"
+serialport = { version = "4.7", default-features = false, optional = true }
+ctrlc = { version = "3.4", optional = true }
+
+[[bin]]
+name = "microrust"
+required-features = ["host"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"

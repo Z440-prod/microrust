@@ -1,0 +1,7 @@
+// Wire a button from GP15 to GND.
+let button = Pin::pull_up(15);
+let led = Pin::led();
+loop {
+    led.set(!button.read());
+    sleep(10);
+}
