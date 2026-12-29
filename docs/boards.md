@@ -10,6 +10,22 @@ Use the model printed on the board. Pico 2 and Pico 2 W both report RP2350 in BO
 | [Pico 2](https://github.com/raspberrypi/pico-sdk/blob/master/src/boards/include/boards/pico2.h) | `pico2` | `thumbv8m.main-none-eabihf` | `rp2350-arm-s` | 4,194,304 | `0x10400000` |
 | [Pico 2 W](https://github.com/raspberrypi/pico-sdk/blob/master/src/boards/include/boards/pico2_w.h) | `pico2w` | `thumbv8m.main-none-eabihf` | `rp2350-arm-s` | 4,194,304 | `0x10400000` |
 
+## Use a prebuilt image
+
+Download [the firmware archive and checksums](https://github.com/Z440-prod/microrust/releases/tag/v0.1.0). From the folder where you saved both files, run the following commands. Use the board feature from the table. The example uses Pico 2 W.
+
+```sh
+set -eu
+grep '  microrust-0.1.0-firmware.zip$' SHA256SUMS | sha256sum -c -
+unzip microrust-0.1.0-firmware.zip
+cd microrust-0.1.0-firmware
+sha256sum -c SHA256SUMS
+board=pico2w
+picotool info -a "microrust-$board.uf2"
+```
+
+Check the board name, then skip to [Protect existing flash](#protect-existing-flash). The separate [Linux x86-64 download](https://github.com/Z440-prod/microrust/releases/download/v0.1.0/microrust-0.1.0-linux-x86_64.tar.gz) contains the CLI and examples. Run `./microrust` in that extracted folder in place of `target/release/microrust`.
+
 ## Build from source
 
 Use [rustup](https://rustup.rs/) and [Raspberry Pi picotool](https://github.com/raspberrypi/picotool). The tested versions were Rust 1.99.1 and picotool 2.3.1. From the repository root, set `board` to one feature from the table. These commands use a POSIX shell and the default Cargo target directory.
@@ -25,7 +41,7 @@ esac
 rustup target add "$target"
 cargo build --locked --release
 cargo build --locked --release -p microrust-pico --target "$target" --features "$board"
-picotool uf2 convert "target/$target/release/microrust-pico" "microrust-$board.uf2" --family "$family"
+picotool uf2 convert "target/$target/release/microrust-pico" -t elf "microrust-$board.uf2" --family "$family"
 picotool info -a "microrust-$board.uf2"
 ```
 

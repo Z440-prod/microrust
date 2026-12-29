@@ -12,9 +12,13 @@ loop {
 
 microRust is an experimental **Rust-style scripting language**. The interpreter, desktop tool and board application are written in Rust. You get a live prompt, checked integer arithmetic, functions, loops and a small hardware API. Scripts use `.mr` files and a language of their own. They cannot import Rust crates or run Python source.
 
+**[Download the 0.1.0 prerelease](https://github.com/Z440-prod/microrust/releases/tag/v0.1.0)** for the three UF2 images, Linux x86-64 CLI and checksums. Read the [backup instructions](docs/boards.md#protect-existing-flash) before flashing.
+
 ## Try it on your computer
 
-Install [Rust](https://rustup.rs/), then run these commands.
+On Linux x86-64, extract the CLI archive, open a terminal in its folder and run `./microrust run examples/hello.mr`. Use `./microrust` for the prompt.
+
+To build from source, install [Rust](https://rustup.rs/), then run these commands.
 
 ```sh
 git clone https://github.com/Z440-prod/microrust.git
@@ -40,7 +44,7 @@ The desktop models digital pins and prints output changes to standard error. Ana
 
 ## Use a Pico
 
-[Build and install the firmware](docs/boards.md) for your exact board. Back up the entire flash before replacing an existing program. Once microRust is running, install the CLI with `cargo install --locked --path .` or use the executable in `target/release/`.
+[Choose and install the firmware](docs/boards.md) for your exact board. Back up the entire flash before replacing an existing program. Once microRust is running, install the CLI with `cargo install --locked --path .` or use the executable in `target/release/`.
 
 ```sh
 microrust check examples/hello.mr
