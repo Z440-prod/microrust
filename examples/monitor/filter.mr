@@ -1,0 +1,16 @@
+// The same rolling window works with live input or a simulated stream.
+const WINDOW: i32 = 16;
+let mut samples = [0; WINDOW];
+let mut cursor = 0;
+let mut total = 0;
+let mut used = 0;
+
+fn smooth(sample: i32) -> i32 {
+    assert(sample >= 0 && sample <= 4095);
+    total -= samples[cursor];
+    samples[cursor] = sample;
+    total += sample;
+    cursor = (cursor + 1) % WINDOW;
+    used = min(used + 1, WINDOW);
+    total / used
+}

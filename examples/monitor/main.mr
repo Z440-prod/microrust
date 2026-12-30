@@ -1,0 +1,21 @@
+mod filter;
+
+// Nominal RP-series die temperature in degrees Celsius.
+fn celsius(raw: i32) -> f32 {
+    let volts = f32(raw) * 3.3 / 4096.0;
+    27.0 - (volts - 0.706) / 0.001721
+}
+
+let sensor = Adc::temp();
+let led = Pin::led();
+let start = millis();
+for i in 0..64 {
+    let raw = smooth(sensor.read());
+    let degrees = celsius(raw);
+    led.set(degrees >= 30.0);
+    if i % WINDOW == WINDOW - 1 { print(degrees); }
+    sleep(20);
+}
+led.off();
+print("Elapsed ms");
+print(ticks_diff(millis(), start));

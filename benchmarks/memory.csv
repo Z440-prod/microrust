@@ -1,0 +1,13 @@
+pair,runtime,rss_kib,pss_kib,private_kib
+1,microRust,2364,668,648
+1,MicroPython,2268,704,692
+2,MicroPython,2364,772,760
+2,microRust,2348,656,640
+3,microRust,2356,660,640
+3,MicroPython,2388,769,756
+4,MicroPython,2324,756,744
+4,microRust,2328,640,624
+5,microRust,2364,666,648
+5,MicroPython,2316,747,736
+6,MicroPython,2324,716,704
+6,microRust,2408,714,700

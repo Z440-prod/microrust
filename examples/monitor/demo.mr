@@ -1,0 +1,9 @@
+mod filter;
+
+let mut average = 0;
+for i in 0..1000 {
+    average = smooth((i * 37 + 123) & 4095);
+}
+assert(samples.sum() == total);
+assert(average == 2248);
+print(average);

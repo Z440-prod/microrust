@@ -1,6 +1,6 @@
 #![cfg(feature = "host")]
 
-use std::process::Command;
+use std::{fs, path::PathBuf, process::Command};
 
 const HELLO: &str = "Hello, microRust!\n1\n4\n9\n16\n";
 
@@ -19,9 +19,137 @@ fn run(args: &[&str]) -> String {
         .replace("\r\n", "\n")
 }
 
+fn failure(args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_microrust"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("microrust-{}-{name}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        fs::write(self.0.join(file), text).unwrap();
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn starter_runs_and_init_never_overwrites() {
+    let temp = Scratch::new("init");
+    let path = temp.0.join("first project");
+    run(&["init", path.to_str().unwrap()]);
+    let main = path.join("main.mr");
+    assert_eq!(run(&["run", main.to_str().unwrap()]), "Hello, microRust!\n");
+    fs::write(&main, "my code").unwrap();
+    failure(&["init", path.to_str().unwrap()]);
+    assert_eq!(fs::read_to_string(&main).unwrap(), "my code");
+}
+
+#[test]
+fn modules_use_siblings_once_and_preserve_line_endings() {
+    let temp = Scratch::new("imports");
+    let main = temp.0.join("main.mr");
+    temp.write(
+        "main.mr",
+        "  mod a; // outer\r\nmod shared;\r\nprint(twice(3));\r\n",
+    );
+    temp.write("a.mr", "mod shared;\nfn twice(n) { twice_inner(n) }");
+    temp.write(
+        "shared.mr",
+        "// mod missing;\nprint(\"mod missing;\");\nfn twice_inner(n){n*2}// no newline",
+    );
+    assert_eq!(run(&["run", main.to_str().unwrap()]), "mod missing;\n6\n");
+}
+
+#[test]
+fn module_errors_point_to_the_original_file() {
+    let temp = Scratch::new("diagnostics");
+    let path = temp.0.join("main.mr");
+    let main = path.to_str().unwrap();
+    temp.write("main.mr", "mod math;\nprint(quotient(0));\n");
+    temp.write("math.mr", "fn quotient(n) {\n  42 / n\n}");
+    let error = failure(&["run", main]);
+    assert!(error.contains("math.mr:2:6: division by zero"), "{error}");
+    assert!(error.contains("  |   42 / n\n  |      ^"), "{error}");
+    assert!(error.contains("help:"), "{error}");
+    temp.write("main.mr", "mod math;\nlet n = ;\n");
+    let fake = temp.0.join("no-serial-port");
+    let port = fake.to_str().unwrap();
+    for error in [
+        failure(&["check", main]),
+        failure(&["run", main]),
+        failure(&["send", port, main]),
+        failure(&["save", port, main]),
+    ] {
+        assert!(
+            error.contains("main.mr:2:9: expected an expression"),
+            "{error}"
+        );
+    }
+    temp.write("math.mr", "// ok\n  @\n");
+    let error = failure(&["check", main]);
+    assert!(
+        error.contains("math.mr:2:3: unexpected character"),
+        "{error}"
+    );
+    assert!(error.contains("imported from"), "{error}");
+}
+
+#[test]
+fn reject_missing_recursive_unsafe_and_oversized_modules() {
+    let temp = Scratch::new("invalid");
+    let path = temp.0.join("main.mr");
+    let check = ["check", path.to_str().unwrap()];
+    temp.write("main.mr", "mod other;\n1");
+    assert!(failure(&check).contains("other.mr"));
+    temp.write("other.mr", "mod main;");
+    assert!(failure(&check).contains("module cycle"));
+    temp.write("other.mr", &" ".repeat(microrust::MAX_SOURCE));
+    assert!(failure(&check).contains("expanded source exceeds"));
+    for invalid in [
+        "mod ../other;",
+        "mod \"other\";",
+        "mod other; 1",
+        "{\nmod other;\n}",
+    ] {
+        temp.write("main.mr", invalid);
+        assert!(failure(&check).contains("mod name;"), "{invalid}");
+    }
+    #[cfg(unix)]
+    {
+        temp.write("main.mr", "mod indirect;");
+        std::os::unix::fs::symlink("other.mr", temp.0.join("indirect.mr")).unwrap();
+        assert!(failure(&check).contains("symlink"));
+    }
+}
+
 #[test]
 fn desktop_hello() {
     assert_eq!(run(&["run", "examples/hello.mr"]), HELLO);
+}
+
+#[test]
+fn sensor_project_runs_with_simulated_data_and_checks_with_real_adc() {
+    assert_eq!(run(&["run", "examples/monitor/demo.mr"]), "2248\n");
+    assert_eq!(
+        run(&["check", "examples/monitor/main.mr"]),
+        "examples/monitor/main.mr: OK\n"
+    );
 }
 
 #[test]
@@ -38,4 +166,35 @@ fn usb_hello() {
     let device =
         std::env::var("MICRORUST_PORT").expect("set MICRORUST_PORT to a microRust console");
     assert_eq!(run(&["send", &device, "examples/hello.mr"]), HELLO);
+}
+
+#[test]
+#[ignore = "interrupts MICRORUST_PORT, uses the die sensor and changes the onboard LED"]
+fn usb_sensor_projects_and_recovery() {
+    let device =
+        std::env::var("MICRORUST_PORT").expect("set MICRORUST_PORT to a microRust console");
+    let scratch = Scratch::new("usb");
+    scratch.write("bad.mr", "fn read_sample(n: i32) -> i32 {\n    42 / n\n}\n");
+    scratch.write("main.mr", "mod bad;\nread_sample(0)");
+    let main = scratch.0.join("main.mr");
+    let file = main.to_str().unwrap();
+    let error = failure(&["send", &device, file]);
+    assert!(error.contains("bad.mr:2:8: division by zero"), "{error}");
+
+    let mut source = String::from("print(\"🦀 café\"); //");
+    source.push_str(&"x".repeat(microrust::MAX_SOURCE - source.len()));
+    scratch.write("main.mr", &source);
+    assert_eq!(run(&["send", &device, file]), "🦀 café\n");
+    assert_eq!(
+        run(&["send", &device, "examples/monitor/demo.mr"]),
+        "2248\n"
+    );
+    let output = run(&["send", &device, "examples/monitor/main.mr"]);
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), 6, "{output}");
+    for reading in &lines[..4] {
+        assert!(reading.parse::<f32>().unwrap().is_finite());
+    }
+    assert_eq!(lines[4], "Elapsed ms");
+    assert!(lines[5].parse::<u32>().unwrap() >= 64 * 20);
 }

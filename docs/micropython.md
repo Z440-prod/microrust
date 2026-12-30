@@ -16,6 +16,29 @@ Imagine you have already set up the onboard LED. At the MicroPython prompt you t
 
 A pasted block and a stream of individual commands have different effects. A whole block can fail a syntax check before it runs. A later error cannot undo a pin change from an earlier command. MicroPython’s [raw paste protocol](https://docs.micropython.org/en/v1.29.0/reference/repl.html#raw-mode-and-raw-paste-mode) also lets a computer pace a transfer as the board takes input.
 
+### Looking at one compiled function
+
+We compiled the following example on Linux with [mpy-cross v1.29.0](https://github.com/micropython/micropython/tree/v1.29.0/mpy-cross) and decoded it with the matching [mpy-tool](https://github.com/micropython/micropython/blob/v1.29.0/tools/mpy-tool.py). From a MicroPython source checkout, run these commands after building the cross-compiler.
+
+```sh
+printf 'def flip(led):\n    led.toggle()\n' > trace.py
+mpy-cross/build/mpy-cross trace.py
+python3 tools/mpy-tool.py -d trace.mpy
+```
+
+In the resulting `.mpy` v6.3 file, the module creates the function and binds its name. The function itself has a 13-byte raw bytecode record including the prelude and line information. These are its six operations.
+
+| Instruction | Effect |
+| --- | --- |
+| `LOAD_FAST 0` | Put the argument on the stack |
+| `LOAD_METHOD toggle` | Resolve the method on that object |
+| `CALL_METHOD 0` | Call it without extra arguments |
+| `POP_TOP` | Discard the result |
+| `LOAD_CONST_NONE` | Put the implicit return value on the stack |
+| `RETURN_VALUE` | Return to the caller |
+
+In microRust, `fn flip(led: Output) { led.toggle(); }` lets the [compiler](../src/compiler.rs) check a known argument type and select a built-in operation directly. The [VM](../src/vm.rs) yields a write request to the board. The [driver](../firmware/src/board.rs) handles the physical pin or CYW43. This saves a dynamic method lookup, at the cost of a fixed set of methods. Measuring the performance effect requires a separate timed workload.
+
 ## From power-on to a saved program
 
 The [RP2 startup code](https://github.com/micropython/micropython/blob/v1.29.0/ports/rp2/main.c#L137-L288) sets up the hardware and memory, including the radio driver on wireless builds. It starts the language runtime, initializes pins, runs the built-in storage setup and then looks for `boot.py`. USB starts after that setup. In normal interactive mode, successful startup can then run `main.py`. When the program ends, control returns to the prompt.

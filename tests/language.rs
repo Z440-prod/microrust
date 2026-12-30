@@ -259,6 +259,136 @@ fn all_examples_compile() {
 
 #[test]
 fn bounded_memory() {
-    assert!(std::mem::size_of::<Vm>() <= 64 * 1024);
+    assert!(std::mem::size_of::<Vm>() <= 32 * 1024);
     println!("VM size on host: {}", std::mem::size_of::<Vm>());
+}
+
+#[test]
+fn typed_functions_and_finite_sensor_math() {
+    assert_eq!(
+        output(
+            "
+        fn voltage(raw: i32) -> f32 { f32(raw) * 3.3 / 4096.0 }
+        let v: f32 = voltage(2048);
+        print(i32(v * 100.0));
+        print(-1.5 * 2.0);
+        print(clamp(501, 0, 500));
+        ticks_diff(-2147483648, 2147483647)
+    "
+        ),
+        ["165", "-3", "500", "1"]
+    );
+    for bad in [
+        "1.0 / 0.0",
+        "i32(2147483648.0)",
+        "clamp(0, 10, 5)",
+        "fn loose(x) {x} let n: i32 = loose(false);",
+        "fn loose(x) {x} fn strict(n: i32) -> i32 { n } strict(loose(true))",
+        "fn missing(b: bool) -> f32 { if b {return 1.0;} } missing(false)",
+        "let mut n=10000000000.0; for i in 0..10 {n*=n;}",
+    ] {
+        assert!(execute(&mut Vm::new(), bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn known_bad_programs_fail_before_the_first_hardware_effect() {
+    for bad in [
+        "1 + true",
+        "Pin::input(3).toggle()",
+        "Pin::out(23)",
+        "Pin::out(-1)",
+        "sleep(-1)",
+        "Adc::new(25)",
+        "let speed: i32 = false;",
+        "let mut speed=10; speed=true;",
+        "let a = [1,2]; a[1] = 4;",
+        "let mut x = [0; 513];",
+        "let x=[0;0];",
+        "if 1 {}",
+        "fn f(n:i32)->i32 {n+1} f(false)",
+        "1.0 + 1",
+        "fn f()->bool {2}",
+        "fn f()->i32 {}",
+        "const F=9; Pwm::new(0,F)",
+        "Pwm::new(1,500)",
+        "Pwm::new(0,500).duty(1001)",
+        "I2c::new(1,2)",
+        "I2c::new(4,5).write_reg(0x20,1,256)",
+        "I2c::new(4,5).read_reg(2,0)",
+        "let a=[1,2]; a[false]",
+        "let mut a=[1;2]; a[0]=true",
+    ] {
+        let code = format!("Pin::led().on(); {bad}");
+        let mut vm = Vm::new();
+        assert!(vm.compile(&code).is_err(), "{bad}");
+        assert_eq!(vm.run(Value::Unit), Ok(Event::Done), "{bad}");
+    }
+}
+
+#[test]
+fn array_bounds_and_read_only_aliases() {
+    let mut vm = Vm::new();
+    assert_eq!(
+        execute(
+            &mut vm,
+            "
+        const SIZE: i32=4;
+        let mut samples=[0; SIZE];
+        let weights=[1, 2, 4, 8,];
+        fn weighted(n:i32) -> i32 {
+            samples[n]+=weights[n]*2;
+            samples[n]
+        }
+        for i in 0..weights.len() { print(weighted(i)); }
+        samples.sum()
+    "
+        )
+        .unwrap(),
+        ["2", "4", "8", "16", "30"]
+    );
+    assert_eq!(
+        execute(&mut vm, "samples[2]*=4; samples[2]").unwrap(),
+        ["32"]
+    );
+    assert_eq!(
+        execute(
+            &mut vm,
+            "let mut j=0; fn next(){j+=1;j} samples[next()]+=5; j"
+        )
+        .unwrap(),
+        ["1"]
+    );
+    for bad in [
+        "samples[-1]",
+        "samples[4]=100;",
+        "samples[4]+=100;",
+        "let mut aliased=weights; aliased[1]=100;",
+        "let mut a = [2147483647,1]; a.sum()",
+        "fn f(){let leak = [0; 300];}",
+        "let a=[0;512];",
+    ] {
+        assert!(execute(&mut vm, bad).is_err(), "{bad}");
+    }
+    assert_eq!(execute(&mut vm, "weights.sum()").unwrap(), ["15"]);
+    vm.clear();
+    assert_eq!(
+        execute(&mut vm, "let mut full=[1;512]; full[511]=2; full.sum()").unwrap(),
+        ["513"]
+    );
+}
+
+#[test]
+fn interrupted_and_failed_declarations_never_fill_the_session() {
+    let mut vm = Vm::new();
+    execute(&mut vm, "let speed=7; fn twice(n:i32)->i32 {n*2}").unwrap();
+    for _ in 0..1000 {
+        assert!(execute(&mut vm, "fn temp(x:i32) {x} let speed=1/0;").is_err());
+        assert_eq!(execute(&mut vm, "twice(speed)").unwrap(), ["14"]);
+        assert!(vm.compile("temp(5)").is_err());
+    }
+    vm.compile("loop {} let speed=10;").unwrap();
+    assert_eq!(vm.run(Value::Unit), Ok(Event::Yield));
+    vm.stop();
+    assert_eq!(execute(&mut vm, "speed").unwrap(), ["7"]);
 }

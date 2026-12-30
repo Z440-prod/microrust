@@ -1,26 +1,35 @@
 use microrust::{Action, Event, LED, MAX_SOURCE, Mode, TEMPERATURE, Value, Vm, incomplete};
+use project::Project;
 use std::{
-    env, fs,
+    env,
     io::{self, BufRead, Write},
+    path::Path,
     process::ExitCode,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
+mod project;
 mod serial;
 
 static STOP: AtomicBool = AtomicBool::new(false);
-const USAGE: &str = "microRust 0.1 · interactive Pico scripting
+const USAGE: &str = concat!(
+    "microRust ",
+    env!("CARGO_PKG_VERSION"),
+    " · interactive Pico scripting
 
   microrust                       Desktop prompt with simulated pins
+  microrust init NAME             Create a starter project in a new directory
   microrust run FILE              Run locally
   microrust check FILE            Compile without I/O
-  microrust repl PORT             Connect to a board
-  microrust send PORT FILE        Run on the board without saving
-  microrust save PORT FILE        Install a startup script without running it
+  microrust repl [PORT]           Connect to a board
+  microrust send [PORT] FILE      Run on the board without saving
+  microrust save [PORT] FILE      Replace the startup script without running it
 
-Use a USB serial path such as /dev/ttyACM0 or COM4. Press Ctrl-C to stop a loop.";
+Linux can select a single microRust console. Otherwise give /dev/ttyACM0 or COM4.
+Connecting interrupts the current script. Press Ctrl-C to stop a loop."
+);
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -29,6 +38,8 @@ struct Desktop {
     pins: [Option<Mode>; 29],
     levels: [bool; 29],
     led: bool,
+    pwm: bool,
+    i2c: bool,
 }
 
 impl Desktop {
@@ -38,6 +49,8 @@ impl Desktop {
             pins: [None; 29],
             levels: [false; 29],
             led: false,
+            pwm: false,
+            i2c: false,
         }
     }
 
@@ -53,6 +66,34 @@ impl Desktop {
                     thread::sleep(Duration::from_millis(step.into()));
                     left -= step;
                 }
+            }
+            Action::Pwm(hertz) => {
+                if self.pins[0].is_some() {
+                    return Err("GP0 is already configured as GPIO".into());
+                }
+                self.pwm = true;
+                writeln!(io::stderr(), "[sim] GP0 PWM {hertz} Hz")?;
+                return Ok(Value::Pwm);
+            }
+            Action::Duty(duty) => {
+                if !self.pwm {
+                    return Err("configure PWM first".into());
+                }
+                writeln!(io::stderr(), "[sim] duty {duty}/1000")?;
+            }
+            Action::I2c => {
+                if self.pins[4].is_some() || self.pins[5].is_some() {
+                    return Err("GP4 or GP5 is already configured as GPIO".into());
+                }
+                self.i2c = true;
+                return Ok(Value::I2c);
+            }
+            Action::I2cRead(..) | Action::I2cWrite(..) => {
+                return Err("I2C transfer needs a real Pico".into());
+            }
+            Action::Configure(0, _) if self.pwm => return Err("GP0 is in use by PWM".into()),
+            Action::Configure(4 | 5, _) if self.i2c => {
+                return Err("GP4 and GP5 are in use by I2C".into());
             }
             Action::Configure(pin, mode) => {
                 self.pins[pin as usize] = Some(mode);
@@ -95,8 +136,11 @@ impl Desktop {
         Ok(Value::Unit)
     }
 
-    fn execute(&mut self, vm: &mut Vm, source: &str) -> Result<()> {
-        vm.compile(source).map_err(|e| e.to_string())?;
+    fn execute(&mut self, vm: &mut Vm, project: Option<&Project>) -> Result<()> {
+        let report = |at: microrust::Position, message: &str| match project {
+            Some(p) => p.explain(at, message),
+            None => format!("{}:{}: {message}", at.line, at.column),
+        };
         STOP.store(false, Ordering::Relaxed);
         let mut reply = Value::Unit;
         loop {
@@ -104,13 +148,12 @@ impl Desktop {
                 vm.stop();
                 return Err("interrupted".into());
             }
-            reply = match vm.run(reply).map_err(|e| e.to_string())? {
+            reply = match vm.run(reply).map_err(|e| report(e.at, e.message))? {
                 Event::Done => return Ok(()),
                 Event::Yield => Value::Unit,
-                Event::Io(action) => self.perform(vm, action).map_err(|msg| {
-                    let at = vm.position();
-                    format!("{}:{}: {msg}", at.line, at.column)
-                })?,
+                Event::Io(action) => self
+                    .perform(vm, action)
+                    .map_err(|msg| report(vm.position(), &msg.to_string()))?,
             };
         }
     }
@@ -138,12 +181,30 @@ impl Desktop {
                     vm.clear();
                     *self = Self::new();
                 }
+                ":mem" => println!("{}", vm.resources()),
                 ":help" => println!(
-                    ":reset  clear session\n:quit   exit\nTry: let led = Pin::led();\n     led.toggle();\n     led.read()"
+                    ":mem    show retained memory\n:reset  clear session\n:quit   exit\nTry: let led = Pin::led();\n     led.toggle();\n     led.read()"
                 ),
                 "" => {}
                 _ => {
-                    if let Err(e) = self.execute(vm, &source) {
+                    if let Err(e) = vm.compile(&source) {
+                        let number = usize::from(e.at.line);
+                        let line = source
+                            .split('\n')
+                            .nth(number.saturating_sub(1))
+                            .unwrap_or_default();
+                        eprintln!(
+                            "{}",
+                            project::diagnostic(
+                                Path::new("<prompt>"),
+                                number,
+                                line,
+                                e.at.column,
+                                e.message
+                            )
+                        );
+                    } else if let Err(e) = self.execute(vm, None) {
+                        vm.stop();
                         eprintln!("error {e}");
                     }
                 }
@@ -152,14 +213,6 @@ impl Desktop {
         }
         Ok(())
     }
-}
-
-fn read_source(path: &str) -> Result<String> {
-    let source = fs::read_to_string(path)?;
-    if source.len() > MAX_SOURCE {
-        return Err("source exceeds 3840 bytes".into());
-    }
-    Ok(source)
 }
 
 fn cli() -> Result<()> {
@@ -176,18 +229,26 @@ fn cli() -> Result<()> {
             println!("microRust {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        [cmd, file] if cmd == "run" => Desktop::new().execute(&mut vm, &read_source(file)?),
-        [cmd, file] if cmd == "check" => {
-            vm.compile(&read_source(file)?)
-                .map_err(|e| format!("{file}:{e}"))?;
-            println!("{file}: OK");
-            Ok(())
-        }
-        [cmd, port] if cmd == "repl" => serial::terminal(port),
-        [cmd, port, file] if cmd == "send" || cmd == "save" => {
-            let source = read_source(file)?;
-            vm.compile(&source).map_err(|e| format!("{file}:{e}"))?;
-            serial::transfer(port, &source, cmd == "save")
+        [cmd, name] if cmd == "init" => project::init(name),
+        [cmd] if cmd == "repl" => serial::terminal(None),
+        [cmd, port] if cmd == "repl" => serial::terminal(Some(port)),
+        [cmd, rest @ ..] if matches!(cmd.as_str(), "run" | "check" | "send" | "save") => {
+            let (port, file) = match rest {
+                [file] => (None, file),
+                [port, file] if cmd == "send" || cmd == "save" => (Some(port.as_str()), file),
+                _ => return Err(USAGE.into()),
+            };
+            let project = Project::load(file)?;
+            vm.compile(&project.source)
+                .map_err(|e| project.explain(e.at, e.message))?;
+            match cmd.as_str() {
+                "run" => Desktop::new().execute(&mut vm, Some(&project)),
+                "check" => {
+                    println!("{file}: OK");
+                    Ok(())
+                }
+                _ => serial::transfer(port, &project, cmd == "save"),
+            }
         }
         _ => Err(USAGE.into()),
     }
@@ -201,4 +262,30 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn simulator_checks_pin_ownership_and_requires_real_i2c_transfers() {
+    let vm = Vm::new();
+    for (pin, peripheral) in [(0, Action::Pwm(1000)), (4, Action::I2c), (5, Action::I2c)] {
+        let gpio = Action::Configure(pin, Mode::Input);
+        for (first, second) in [(peripheral, gpio), (gpio, peripheral)] {
+            let mut desktop = Desktop::new();
+            desktop.perform(&vm, first).unwrap();
+            assert!(desktop.perform(&vm, second).is_err());
+        }
+    }
+    let mut desktop = Desktop::new();
+    assert_eq!(desktop.perform(&vm, Action::I2c).unwrap(), Value::I2c);
+    for action in [Action::I2cRead(0x20, 1), Action::I2cWrite(0x20, 1, 3)] {
+        assert_eq!(
+            desktop.perform(&vm, action).unwrap_err().to_string(),
+            "I2C transfer needs a real Pico"
+        );
+    }
+    assert_eq!(desktop.perform(&vm, Action::Pwm(1000)).unwrap(), Value::Pwm);
+    assert_eq!(
+        desktop.perform(&vm, Action::Duty(500)).unwrap(),
+        Value::Unit
+    );
 }

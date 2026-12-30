@@ -5,7 +5,11 @@
 
 mod compiler;
 mod lexer;
+#[cfg(feature = "host")]
+pub use lexer::Lexer;
+pub mod peripherals;
 pub mod storage;
+mod types;
 mod vm;
 
 use core::fmt;
@@ -13,6 +17,7 @@ pub use vm::{Action, Event, Mode, Value, Vm};
 
 /// One flash sector minus its commit page.
 pub const MAX_SOURCE: usize = 3840;
+pub const ARRAY_WORDS: usize = 512;
 pub const LED: u8 = 255;
 pub const TEMPERATURE: u8 = 254;
 
@@ -44,10 +49,10 @@ impl fmt::Display for Error {
 pub fn incomplete(source: &str) -> bool {
     let mut lexer = lexer::Lexer::new(source);
     let mut depth = 0i32;
-    while let Ok(token) = lexer.next() {
+    while let Ok(token) = lexer.next_token() {
         match token.text {
-            "{" | "(" => depth += 1,
-            "}" | ")" => depth -= 1,
+            "{" | "(" | "[" => depth += 1,
+            "}" | ")" | "]" => depth -= 1,
             "" => return depth > 0,
             _ => {}
         }

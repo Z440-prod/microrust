@@ -4,13 +4,13 @@
 mod board;
 mod console;
 
-use board::Board;
+use board::{Board, Hardware};
 use embassy_executor::Spawner;
 use embassy_rp::{
     adc::{Adc, Channel},
     binary_info as bi, bind_interrupts,
     flash::Flash,
-    gpio::{Flex, Level, Output, Pull},
+    gpio::{Level, Output, Pull},
     peripherals::USB,
     usb::{Driver, InterruptHandler},
 };
@@ -142,36 +142,39 @@ async fn main(spawner: Spawner) -> ! {
     )
     .await;
 
-    let mut board = Board {
+    let mut board = Hardware {
         led,
         led_on: false,
+        gp0: p.PIN_0,
+        gp4: p.PIN_4,
+        gp5: p.PIN_5,
+        slice: p.PWM_SLICE0,
+        i2c: p.I2C0,
         digital: [
-            p.PIN_0.into::<embassy_rp::gpio::AnyPin>(),
-            p.PIN_1.into(),
-            p.PIN_2.into(),
-            p.PIN_3.into(),
-            p.PIN_4.into(),
-            p.PIN_5.into(),
-            p.PIN_6.into(),
-            p.PIN_7.into(),
-            p.PIN_8.into(),
-            p.PIN_9.into(),
-            p.PIN_10.into(),
-            p.PIN_11.into(),
-            p.PIN_12.into(),
-            p.PIN_13.into(),
-            p.PIN_14.into(),
-            p.PIN_15.into(),
-            p.PIN_16.into(),
-            p.PIN_17.into(),
-            p.PIN_18.into(),
-            p.PIN_19.into(),
-            p.PIN_20.into(),
-            p.PIN_21.into(),
-            p.PIN_22.into(),
-        ]
-        .map(Flex::new),
-        modes: [None; 23],
+            None,
+            Some(p.PIN_1.into()),
+            Some(p.PIN_2.into()),
+            Some(p.PIN_3.into()),
+            None,
+            None,
+            Some(p.PIN_6.into()),
+            Some(p.PIN_7.into()),
+            Some(p.PIN_8.into()),
+            Some(p.PIN_9.into()),
+            Some(p.PIN_10.into()),
+            Some(p.PIN_11.into()),
+            Some(p.PIN_12.into()),
+            Some(p.PIN_13.into()),
+            Some(p.PIN_14.into()),
+            Some(p.PIN_15.into()),
+            Some(p.PIN_16.into()),
+            Some(p.PIN_17.into()),
+            Some(p.PIN_18.into()),
+            Some(p.PIN_19.into()),
+            Some(p.PIN_20.into()),
+            Some(p.PIN_21.into()),
+            Some(p.PIN_22.into()),
+        ],
         adc: Adc::new_blocking(p.ADC, Default::default()),
         channels: [
             Channel::new_pin(p.PIN_26, Pull::None),

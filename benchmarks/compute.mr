@@ -15,16 +15,35 @@ fn calls(n) {
     acc
 }
 
+let mut window = [0; 16];
+fn rolling(n) {
+    for i in 0..16 { window[i] = 0; }
+    let mut total = 0;
+    for i in 0..n {
+        let k = i & 15;
+        let sample = (i * 37 + 123) & 4095;
+        total -= window[k];
+        window[k] = sample;
+        total += sample;
+    }
+    total / 16
+}
+
 let n = 20_000;
 for pass in 0..12 {
     let start = micros();
     let a = mix(n);
-    let elapsed = micros() - start;
+    let elapsed = ticks_diff(micros(), start);
     print(a);
     print(elapsed);
     let start = micros();
     let b = calls(n);
-    let elapsed = micros() - start;
+    let elapsed = ticks_diff(micros(), start);
     print(b);
+    print(elapsed);
+    let start = micros();
+    let c = rolling(n);
+    let elapsed = ticks_diff(micros(), start);
+    print(c);
     print(elapsed);
 }

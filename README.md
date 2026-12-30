@@ -1,80 +1,104 @@
 # microRust
 
-Write a script, send it over USB and change it while the Pico is plugged in. The board compiles the source to bytecode and runs it locally. A saved program can start without a computer.
+Write a Rust-style program for a Raspberry Pi Pico, try it on your computer, then send it over USB. The board compiles the source to bytecode and runs it locally. You can change a function at the live prompt or save a complete program to start at power-on.
 
 ```rust
-let led = Pin::led();
-loop {
-    led.toggle();
-    sleep(500);
+const COUNT: i32 = 4;
+let mut samples = [0; COUNT];
+let sensor = Adc::temp();
+
+fn average(values: Array) -> i32 {
+    values.sum() / values.len()
 }
+
+for i in 0..COUNT {
+    samples[i] = sensor.read();
+    sleep(20);
+}
+print(average(samples));
 ```
 
-microRust is an experimental **Rust-style scripting language**. The interpreter, desktop tool and board application are written in Rust. You get a live prompt, checked integer arithmetic, functions, loops and a small hardware API. Scripts use `.mr` files and a language of their own. They cannot import Rust crates or run Python source.
+This example prints the average of four raw readings from the chip’s temperature sensor. It needs no external wiring.
 
-**[Download the 0.1.0 prerelease](https://github.com/Z440-prod/microrust/releases/tag/v0.1.0)** for the three UF2 images, Linux x86-64 CLI and checksums. Read the [backup instructions](docs/boards.md#protect-existing-flash) before flashing.
+**[Download microRust 0.2.0](https://github.com/Z440-prod/microrust/releases/tag/v0.2.0)** · [Install and back up a board](docs/boards.md) · [Learn the language](docs/language.md) · [See the hardware tests](docs/verification.md)
 
-## Try it on your computer
+microRust is an experimental language with its own `.mr` files. The compiler, virtual machine, CLI and board application are written in Rust. Scripts use checked arithmetic, optional types, fixed arrays and a small set of hardware operations. They cannot import Rust crates or execute Python source.
 
-On Linux x86-64, extract the CLI archive, open a terminal in its folder and run `./microrust run examples/hello.mr`. Use `./microrust` for the prompt.
+## Try it in a minute
 
-To build from source, install [Rust](https://rustup.rs/), then run these commands.
+On Linux x86-64, extract the CLI archive, open a terminal in its folder and run these commands.
+
+```sh
+sha256sum -c SHA256SUMS
+./microrust run examples/monitor/demo.mr
+./microrust
+```
+
+The first program feeds 1,000 simulated samples into a 16-sample rolling average. It should print **2248**. At the `mr>` prompt, try the following lines.
+
+```text
+mr> fn half(n: i32) -> f32 { f32(n) / 2.0 }
+mr> half(5)
+2.5
+mr> let mut values = [10, 20, 30];
+mr> values[1] += 5;
+mr> values.sum()
+65
+```
+
+Try `values[3]` to see a bounds error. The earlier definitions still work. Enter `:mem` to see how much session storage you have used, `:reset` to start over or `:quit` to exit.
+
+To build from source, install [Rust](https://rustup.rs/) and run the following commands. Use `target/release/microrust` in place of `./microrust` from the repository root.
 
 ```sh
 git clone https://github.com/Z440-prod/microrust.git
 cd microrust
-cargo run --locked --release -- run examples/hello.mr
-cargo run --locked --release
+cargo build --locked --release
+target/release/microrust run examples/monitor/demo.mr
 ```
 
-At the `mr>` prompt, try the following lines. Definitions stay available between commands.
+## Run the same filter on a Pico
 
-```text
-mr> fn square(n) { n * n }
-mr> square(12)
-144
-mr> let led = Pin::led();
-mr> led.toggle();
-[sim] LED on
-mr> led.read()
-true
-```
-
-The desktop models digital pins and prints output changes to standard error. Analog measurements require hardware. Use `:reset` to clear the session or `:quit` to exit.
-
-## Use a Pico
-
-[Choose and install the firmware](docs/boards.md) for your exact board. Back up the entire flash before replacing an existing program. Once microRust is running, install the CLI with `cargo install --locked --path .` or use the executable in `target/release/`.
+[Back up the full flash and install the firmware](docs/boards.md) for your exact board. With a single microRust board connected on Linux, the CLI finds the port automatically. Connecting interrupts a running script.
 
 ```sh
-microrust check examples/hello.mr
-microrust send /dev/ttyACM0 examples/hello.mr
-microrust repl /dev/ttyACM0
+./microrust check examples/monitor/main.mr
+./microrust send examples/monitor/main.mr
+./microrust repl
 ```
 
-Replace `/dev/ttyACM0` with the board’s USB serial port. Connecting interrupts a running program. Inside the prompt, `:info` identifies the board, `:help` lists commands and **Ctrl-C** stops a loop. Close the prompt with `:quit` before another command opens the port.
+The [board program](examples/monitor/main.mr) uses the [same filter](examples/monitor/filter.mr) with 64 real ADC readings. It prints four estimates of chip temperature in °C, switches the onboard LED at 30 °C and leaves it off at the end. Use `:info` to identify the board, **Ctrl-C** to stop a loop and `:quit` to close the client. To choose a port explicitly, use `./microrust repl /dev/ttyACM0`.
+
+## Start a project
 
 ```sh
-microrust save /dev/ttyACM0 examples/blink.mr
+./microrust init lights
+./microrust run lights/main.mr
+./microrust send lights/main.mr
 ```
 
-`send` runs from RAM. `save` replaces the startup program after a compile check and flash readback. Run `:show` to inspect it, `:run` to start it now or `:unsave` to disable it. Only run scripts you trust. Pin changes can persist after a script stops.
+Edit `lights/blink.mr` to change the pattern. The CLI combines the files and reports errors at the original file, line and column. The desktop simulates the LED and digital outputs. Real ADC and I²C measurements require hardware.
 
-| Board | Onboard LED | Verification |
+`send` runs from RAM. Use `./microrust save lights/main.mr` to replace the startup program. At the board prompt, `:show` displays it, `:run` starts it and `:unsave` disables it. Run only trusted scripts. Output levels can persist after a script stops.
+
+## Boards and limits
+
+| Board | Onboard LED | Verification for 0.2.0 |
 | --- | --- | --- |
-| Pico | GP25 | UF2 built and booted in an RP2040 emulator |
-| Pico 2 | GP25 | UF2 built and checked against the ELF |
-| Pico 2 W | CYW43439 GPIO 0 | UF2 flashed and tested on hardware over USB |
+| Pico | GP25 | Booted the UF2 in an RP2040 emulator |
+| Pico 2 | GP25 | Cross-built and compared the UF2 with the ELF |
+| Pico 2 W | CYW43439 GPIO 0 | Flashed, verified and tested on hardware over USB |
 
-This first version exposes digital GP0–22, ADC on GP26–28, the die temperature channel and the onboard LED. The Pico 2 W build uses vendor firmware to control the LED. Wi-Fi and Bluetooth scripting, floating point, collections and a general filesystem are outside this version.
+[Hardware support](docs/peripherals.md) covers digital GP0–22, ADC on GP26–28, die temperature, GP0 PWM and I²C register access on GP4/GP5. The Pico 2 W uses separately licensed chip firmware for its LED. This release has no Wi-Fi or Bluetooth scripting, general filesystem or package manager. Each expanded program must fit in **3,840 source bytes**. The VM uses fixed storage and has no garbage collector.
 
-## Project guide
+## Measurements and internals
 
-- [Language and limits](docs/language.md) covers expressions, scope, errors, timers and I/O.
-- [Board setup and recovery](docs/boards.md) includes builds, backups and the USB protocol.
-- [MicroPython on the Pico family](docs/micropython.md) follows a command from the prompt to the hardware.
-- [Measurements](benchmarks/README.md) includes desktop comparisons, raw timings and separate firmware sizes.
-- [Verification](docs/verification.md) describes the tests and which ones ran on physical hardware.
-- [Third-party components](THIRD_PARTY.md) identifies boot code, driver examples and chip firmware.
+On the tested Pico 2 W, the VM occupies **29,628 bytes**. The firmware’s static RAM span fell from 67,316 to 58,132 bytes since 0.1.0, while the flash span grew. In three desktop workloads, MicroPython took 1.30–2.60 times as long at the median. Private and total resident memory gave different results. See the [benchmark code, raw data and limitations](benchmarks/README.md). No MicroPython comparison was run on the board.
 
-The compiler and VM share one `no_std` library. See [the compiler](src/compiler.rs), [the execution loop](src/vm.rs), [the USB console](firmware/src/console.rs) and [the two-slot startup store](src/storage.rs). Run `cargo test --locked` for the host tests.
+- [Desktop and USB guide](docs/cli.md) covers projects, imports, diagnostics and port selection.
+- [Language reference](docs/language.md) covers types, expressions, functions, arrays and limits.
+- [MicroPython study](docs/micropython.md) follows a command through the compiler, VM and Pico drivers.
+- [Verification record](docs/verification.md) explains how to rerun the tests.
+- [Third-party notices](THIRD_PARTY.md) identify boot code, driver examples and chip firmware. The original project has no license selected yet.
+
+The [compiler](src/compiler.rs) and [VM](src/vm.rs) share a `no_std` library that forbids unsafe code. See the [instruction format](src/code.rs), [USB console](firmware/src/console.rs) and [two-slot startup store](src/storage.rs). Run `cargo test --locked` to exercise the host suite.

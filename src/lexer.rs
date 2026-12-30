@@ -37,7 +37,7 @@ impl<'a> Lexer<'a> {
         self.rest = &self.rest[n..];
     }
 
-    pub fn next(&mut self) -> Result<Token<'a>, Error> {
+    pub fn next_token(&mut self) -> Result<Token<'a>, Error> {
         loop {
             let bytes = self.rest.as_bytes();
             if bytes.first().is_some_and(u8::is_ascii_whitespace) {
@@ -59,6 +59,15 @@ impl<'a> Lexer<'a> {
             while n < bytes.len() && (bytes[n].is_ascii_alphanumeric() || bytes[n] == b'_') {
                 n += 1;
             }
+            if first.is_ascii_digit()
+                && bytes.get(n) == Some(&b'.')
+                && bytes.get(n + 1).is_some_and(u8::is_ascii_digit)
+            {
+                n += 2;
+                while n < bytes.len() && bytes[n].is_ascii_digit() {
+                    n += 1;
+                }
+            }
         } else if first == b'"' {
             loop {
                 match bytes.get(n) {
@@ -77,12 +86,13 @@ impl<'a> Lexer<'a> {
                 }
                 n += 1;
             }
-        } else if !b"{}();,:.+-*/%!=<>&|^~".contains(&first) {
+        } else if !b"{}[]();,:.+-*/%!=<>&|^~".contains(&first) {
             return Err(pos.error("unexpected character"));
         } else if matches!(
             bytes.get(..2),
             Some(
                 b"::"
+                    | b"->"
                     | b".."
                     | b"=="
                     | b"!="

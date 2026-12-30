@@ -1,4 +1,4 @@
-use crate::{BOARD, Board, Usb};
+use crate::{BOARD, Board, Hardware, Usb};
 use core::fmt::{Display, Write};
 use embassy_futures::{
     select::{Either, select},
@@ -30,7 +30,7 @@ const BASE: u32 = if cfg!(feature = "pico") {
     1528 * 1024
 };
 const HELP: &str = "let led = Pin::led();  led.toggle();  led.read()\r\n\
-:info  :reset  :run  :show  :unsave  :bootsel\r\n\
+:info  :mem  :reset  :run  :show  :unsave  :bootsel\r\n\
 Ctrl-C interrupts. Ctrl-D resets the session. Use the CLI to send or save a file.\r\n";
 
 struct Input {
@@ -124,15 +124,18 @@ async fn error(tx: &mut Tx, message: impl Display) {
     send(tx, &line).await;
 }
 
-async fn execute(vm: &mut Vm, board: &mut Board, tx: &mut Tx) -> Result<(), Error> {
+async fn execute(vm: &mut Vm, board: &mut Board<'_>, tx: &mut Tx) -> Result<(), Error> {
     let mut reply = Value::Unit;
     loop {
         reply = match vm.run(reply)? {
             Event::Done => return Ok(()),
             Event::Yield => Value::Unit,
             Event::Io(Action::Print(v)) => {
-                if tx.dtr() {
-                    let mut line = String::<{ MAX_SOURCE + 2 }>::new();
+                if let Some(text) = vm.text(v) {
+                    send(tx, text).await;
+                    send(tx, "\r\n").await;
+                } else if tx.dtr() {
+                    let mut line = String::<64>::new();
                     writeln!(line, "{}\r", vm.display(v)).map_err(|_| Error {
                         at: vm.position(),
                         message: "output too long",
@@ -151,20 +154,26 @@ async fn execute(vm: &mut Vm, board: &mut Board, tx: &mut Tx) -> Result<(), Erro
     }
 }
 
-async fn run(vm: &mut Vm, board: &mut Board, tx: &mut Tx, input: &mut Input, upload: bool) {
+async fn run(vm: &mut Vm, board: &mut Board<'_>, tx: &mut Tx, input: &mut Input, upload: bool) {
     if upload {
         send(tx, "\x1eRUNNING\r\n").await;
     }
     match select(input.interrupt(), execute(vm, board, tx)).await {
-        Either::First(reason) => error(tx, reason).await,
-        Either::Second(Err(e)) => error(tx, e).await,
+        Either::First(reason) => {
+            board.stop();
+            error(tx, reason).await;
+        }
+        Either::Second(Err(e)) => {
+            board.stop();
+            error(tx, e).await;
+        }
         Either::Second(Ok(())) if upload => send(tx, "\x1eDONE\r\n").await,
         _ => {}
     }
     vm.stop();
 }
 
-async fn run_source(vm: &mut Vm, board: &mut Board, tx: &mut Tx, input: &mut Input, src: &str) {
+async fn run_source(vm: &mut Vm, board: &mut Board<'_>, tx: &mut Tx, input: &mut Input, src: &str) {
     match vm.compile(src) {
         Ok(()) => run(vm, board, tx, input, false).await,
         Err(e) => error(tx, e).await,
@@ -183,7 +192,12 @@ fn upload_header(s: &str) -> Option<(bool, usize, u32)> {
     (fields.next().is_none() && (1..=MAX_SOURCE).contains(&len)).then_some((save, len, crc))
 }
 
-pub async fn serve(serial: CdcAcmClass<'static, Usb>, board: &mut Board, flash: &mut Store) -> ! {
+pub async fn serve(
+    serial: CdcAcmClass<'static, Usb>,
+    hardware: &mut Hardware,
+    flash: &mut Store,
+) -> ! {
+    let mut board = hardware.session();
     static VM: ConstStaticCell<Vm> = ConstStaticCell::new(Vm::new());
     let vm = VM.take();
     let (mut tx, rx) = serial.split();
@@ -202,7 +216,7 @@ pub async fn serve(serial: CdcAcmClass<'static, Usb>, board: &mut Board, flash: 
             .await
             .is_second()
     {
-        run_source(vm, board, &mut tx, &mut input, source).await;
+        run_source(vm, &mut board, &mut tx, &mut input, source).await;
     }
 
     let mut used = 0;
@@ -227,6 +241,7 @@ pub async fn serve(serial: CdcAcmClass<'static, Usb>, board: &mut Board, flash: 
                 if byte == 4 {
                     vm.clear();
                     board.release();
+                    board = hardware.session();
                 }
                 send(&mut tx, "\r\nmr> ").await;
                 continue;
@@ -274,6 +289,11 @@ pub async fn serve(serial: CdcAcmClass<'static, Usb>, board: &mut Board, flash: 
             "" => {}
             ":hello" => send(&mut tx, "\x1emicroRust/1\r\n").await,
             ":help" => send(&mut tx, HELP).await,
+            ":mem" => {
+                let mut line = String::<160>::new();
+                let _ = write!(line, "{}\r\n", vm.resources());
+                send(&mut tx, &line).await;
+            }
             ":info" => {
                 let mut info = String::<160>::new();
                 let _ = write!(
@@ -294,6 +314,7 @@ pub async fn serve(serial: CdcAcmClass<'static, Usb>, board: &mut Board, flash: 
             ":reset" => {
                 vm.clear();
                 board.release();
+                board = hardware.session();
             }
             ":bootsel" => embassy_rp::rom_data::reset_to_usb_boot(0, 0),
             ":unsave" => match storage::save(flash, BASE, "") {
@@ -311,7 +332,8 @@ pub async fn serve(serial: CdcAcmClass<'static, Usb>, board: &mut Board, flash: 
                     Ok(source) => {
                         vm.clear();
                         board.release();
-                        run_source(vm, board, &mut tx, &mut input, source).await;
+                        board = hardware.session();
+                        run_source(vm, &mut board, &mut tx, &mut input, source).await;
                     }
                     Err(e) => error(&mut tx, e).await,
                 }
@@ -349,12 +371,13 @@ pub async fn serve(serial: CdcAcmClass<'static, Usb>, board: &mut Board, flash: 
                     }
                     Ok(()) => {
                         board.release();
-                        run(vm, board, &mut tx, &mut input, true).await;
+                        board = hardware.session();
+                        run(vm, &mut board, &mut tx, &mut input, true).await;
                     }
                 }
             }
             _ if command.starts_with(':') => error(&mut tx, "unknown command; try :help").await,
-            _ => run_source(vm, board, &mut tx, &mut input, line).await,
+            _ => run_source(vm, &mut board, &mut tx, &mut input, line).await,
         }
         send(&mut tx, "mr> ").await;
     }

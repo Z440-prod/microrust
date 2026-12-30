@@ -12,19 +12,19 @@ Use the model printed on the board. Pico 2 and Pico 2 W both report RP2350 in BO
 
 ## Use a prebuilt image
 
-Download [the firmware archive and checksums](https://github.com/Z440-prod/microrust/releases/tag/v0.1.0). From the folder where you saved both files, run the following commands. Use the board feature from the table. The example uses Pico 2 W.
+Download [the firmware archive and checksums](https://github.com/Z440-prod/microrust/releases/tag/v0.2.0). From the folder where you saved both files, run the following commands. Use the board feature from the table. The example uses Pico 2 W.
 
 ```sh
 set -eu
-grep '  microrust-0.1.0-firmware.zip$' SHA256SUMS | sha256sum -c -
-unzip microrust-0.1.0-firmware.zip
-cd microrust-0.1.0-firmware
+grep '  microrust-0.2.0-firmware.zip$' SHA256SUMS | sha256sum -c -
+unzip microrust-0.2.0-firmware.zip
+cd microrust-0.2.0-firmware
 sha256sum -c SHA256SUMS
 board=pico2w
 picotool info -a "microrust-$board.uf2"
 ```
 
-Check the board name, then skip to [Protect existing flash](#protect-existing-flash). The separate [Linux x86-64 download](https://github.com/Z440-prod/microrust/releases/download/v0.1.0/microrust-0.1.0-linux-x86_64.tar.gz) contains the CLI and examples. Run `./microrust` in that extracted folder in place of `target/release/microrust`.
+Check the board name, then skip to [Protect existing flash](#protect-existing-flash). The separate [Linux x86-64 download](https://github.com/Z440-prod/microrust/releases/download/v0.2.0/microrust-0.2.0-linux-x86_64.tar.gz) contains the CLI and examples. Run `./microrust` in that extracted folder in place of `target/release/microrust`.
 
 ## Build from source
 
@@ -98,6 +98,7 @@ The first command should print a greeting then `1`, `4`, `9` and `16`. The secon
 | Input | Effect |
 | --- | --- |
 | `:help`, `:info` | List commands or identify the running firmware |
+| `:mem` | Show the VM size and current code, globals, functions, text and array use |
 | Ctrl-C | Stop the current script or abandon an incomplete line |
 | `:reset` or Ctrl-D | Clear definitions and release configured external outputs |
 | `:show` | Display the latest valid saved script |

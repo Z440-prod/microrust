@@ -1,11 +1,11 @@
 # The microRust language
 
-A submission is a line, a multiline block or one uploaded UTF-8 file. The compiler checks the whole submission before executing it. Type and hardware checks happen as instructions run. An error reports the line and column and returns control to the prompt. Any work already done, including output changes, stands.
+A submission is a line, a multiline block or one expanded UTF-8 project. The compiler checks the whole submission before any instructions run. At the prompt, definitions stay available between submissions.
 
-## A small program
+## Your first function
 
 ```rust
-fn triangular(n) {
+fn triangular(n: i32) -> i32 {
     let mut total = 0;
     for i in 1..n+1 {
         total += i;
@@ -13,21 +13,51 @@ fn triangular(n) {
     total
 }
 
-let limit = 10;
-let answer = triangular(limit);
-assert!(answer == 55);
+let answer = triangular(10);
+assert(answer == 55);
 print(answer);
 ```
 
-Use `;` between statements. A bare final expression at the top level displays its value. Inside a function it returns the value. A function without a result returns `()`. Use `return expression;` for an early return. A function needs to be defined before a call and can call itself.
+Use `;` between statements. A bare final expression at the top level displays its value. Inside a function it returns the value. A function without a result returns `()`. Use `return expression;` for an early return. Define a function before calling it. It can call itself.
 
-## Values and operators
+Type annotations are optional. `fn twice(x) { x * 2 }` accepts an argument whose type is checked when needed. `fn twice(x: i32) -> i32 { x * 2 }` lets the compiler reject `twice(false)` before it changes anything. A return annotation also checks the result if a branch reaches the end without returning a value.
 
-- `let count = 3;` creates an immutable binding. `let mut count = 0;` allows `=`, `+=`, `-=`, `*=`, `/=` and `%=`. A later `let` can shadow an earlier binding. Functions refer to the bindings visible when compiled.
+## Bindings and types
+
+- `let count = 3;` creates an immutable binding. `let mut count: i32 = 0;` allows `=`, `+=`, `-=`, `*=`, `/=` and `%=`. A later `let` can shadow an earlier binding. Functions keep the bindings visible when compiled.
 - Braces scope locals. Function arguments are immutable unless declared `mut`. Names use ASCII letters, digits and underscores and cannot begin with a digit. Use `//` for a comment.
-- Signed 32-bit integers accept decimal, `0xff`, `0b1010` and underscores. Arithmetic overflow and division by zero raise errors. Division truncates toward zero. Shift counts run from 0 to 31. Left shifts discard high bits and right shifts extend the sign.
-- Conditions require `true` or `false`. `&&` and `||` short-circuit. `!` inverts a boolean or the bits of an integer. Text uses double quotes, UTF-8, and the escapes `\n`, `\r`, `\t`, `\"` and `\\`. Equality between strings compares their contents.
-- Precedence from tightest to loosest is calls and methods, unary `- !`, `* / %`, `+ -`, `<< >>`, `&`, `^`, `|`, comparisons, `&&`, `||`. Parentheses override it.
+- A top-level `const WINDOW: i32 = 16;` names a nonnegative integer literal. You can also use an earlier constant as the value. The compiler substitutes the number where it is used.
+- Annotations accept `i32`, `f32`, `bool`, `str`, `Array` and the hardware types `Input`, `Output`, `Adc`, `Pwm` and `I2c`. The compiler infers known types from initializers. An unannotated function can return different kinds of value. Checks that depend on the result run when the value becomes available.
+
+### Numbers and text
+
+Signed 32-bit integers accept decimal, `0xff`, `0b1010` and underscores. Arithmetic overflow and division by zero raise errors. Integer division truncates toward zero. Shift counts run from 0 to 31. Left shifts discard high bits and right shifts extend the sign.
+
+Use a decimal point for single-precision floats, as in `-1.25`. For arithmetic and ordering, use numbers of the same type. `f32(n)` converts an integer, with rounding for large values. `i32(x)` truncates toward zero and checks the range. Nonfinite results and division by zero raise errors. Remainder and bitwise operations require integers.
+
+Conditions require `true` or `false`. `&&` and `||` short-circuit. `!` inverts a boolean or the bits of an integer. Text uses double quotes, UTF-8 and the escapes `\n`, `\r`, `\t`, `\"` and `\\`. Equality between strings compares their contents. `"café".len()` returns 5 UTF-8 bytes.
+
+Precedence from tightest to loosest is calls, indexing and methods, unary `- !`, `* / %`, `+ -`, `<< >>`, `&`, `^`, `|`, comparisons, `&&` and `||`. Parentheses override it.
+
+### Fixed arrays
+
+```rust
+const N = 4;
+let mut samples = [0; N];
+let weights = [1, 2, 4, 8];
+
+for i in 0..samples.len() {
+    samples[i] += weights[i] * 2;
+}
+assert(samples.sum() == 30);
+print(f32(samples.sum()) / f32(samples.len()));
+```
+
+Create integer arrays in top-level bindings. `[value; count]` evaluates the initial value once. The count must be a positive literal or constant. A list can hold 1–255 values. The session can store 512 integers across all arrays. Indexes start at zero and are checked at each access. `.sum()` checks for integer overflow.
+
+Arrays pass by handle. `let view = samples;` creates a read-only view of the same storage. A change through `samples` is visible through `view`. Copying that view into a `mut` binding cannot restore write permission. Array equality compares handles, including their access flag. Compare elements in a loop to test contents.
+
+## Branches and loops
 
 ```rust
 let mut n = 0;
@@ -41,45 +71,44 @@ while n < 8 {
 
 `if`, `else if` and `else` select statement blocks. `loop` repeats indefinitely. `for i in start..end` evaluates both bounds once, includes `start` and excludes `end`. Empty and descending ranges have zero iterations. `break` and `continue` target the innermost loop.
 
-## Hardware and built-ins
+## Built-ins
 
 | Call | Effect or result |
 | --- | --- |
 | `print(x)` or `println!(x)` | Write one value followed by a newline |
 | `assert(condition)` | Stop with a source location if the condition fails |
 | `abs(n)`, `min(a,b)`, `max(a,b)` | Checked integer helpers |
+| `clamp(n, low, high)` | Restrict an integer to the inclusive interval, rejecting reversed limits |
 | `sleep(ms)` | Wait for a nonnegative number of milliseconds with cancellation enabled |
-| `micros()`, `millis()` | Low 32 bits of the elapsed counter, interpreted as signed. A subtraction across the signed boundary can overflow. |
-| `Pin::led()` | Onboard LED handle selected by the firmware build |
-| `Pin::out(n)` | Configure GP0–22 as a digital output, initially low |
-| `Pin::input(n)` | Configure a digital input with no internal pull |
-| `Pin::pull_up(n)`, `Pin::pull_down(n)` | Configure input with the corresponding pull resistor |
-| `pin.read()` | Input level or logical output state. The LED reports the last commanded state. |
-| `pin.on()`, `pin.off()`, `pin.toggle()`, `pin.set(bool)` | Change a digital output |
-| `Adc::new(n).read()` | Read GP26, GP27 or GP28 as a raw 12-bit sample |
-| `Adc::temp().read()` | Raw 12-bit sample from the chip’s temperature sensor |
+| `micros()`, `millis()` | Low 32 bits of the elapsed counter, interpreted as signed |
+| `ticks_diff(now, then)` | Signed wrapping difference for readings from the same clock |
 
-Use GPIO numbers from the board pinout. Changing a pin’s mode can invalidate earlier handles. An immutable handle still controls its output. The [temperature example](../examples/temperature.mr) uses a nominal conversion to tenths of a degree Celsius. Supply voltage and sensor calibration affect accuracy.
+Use `ticks_diff(millis(), start)` for an elapsed interval shorter than 2³¹ ticks. A plain subtraction across the signed boundary can overflow. See [pins, ADC, PWM and I²C](peripherals.md) for the hardware calls.
+
+## Errors and recovery
+
+`microrust check FILE` compiles without performing I/O. It rejects errors such as writing to `Pin::input(3)`, an invalid literal pin number, mixed integer and float arithmetic, or a call with a known wrong argument type. Dynamic pin choices, arithmetic faults, sensor failures and many index checks still require execution.
+
+A compile failure runs no part of the submission. A runtime error or Ctrl-C stops the current program. Earlier output changes, assignments and completed bindings can persist. An unfinished initializer does not replace the previous binding. Functions defined by a failed submission are discarded. Enter `:mem` to inspect retained session resources, `:reset` to clear the session or `:quit` to close the CLI.
 
 ## Runtime boundaries
 
-The compiler emits instructions directly into fixed-capacity arrays. Names resolve to slots during compilation. The VM suspends at I/O and after at most 512 instructions so the USB task can service cancellation. Long driver operations and host scheduling can affect response time.
+The compiler emits instructions into fixed-capacity arrays. Names resolve to slots during compilation. Each instruction occupies four bytes plus a three-byte line and column record. A separate pool stores wide literals. The VM yields at I/O and after at most 512 instructions so the USB task can service cancellation. Long driver operations and host scheduling can affect response time.
 
 | Resource | Limit |
 | --- | ---: |
-| Source bytes per submission, including whitespace | 3,840 |
-| Instructions, including retained definitions | 2,048 |
-| Decoded text pool, bytes | 4,096 |
-| Global bindings | 64 |
-| Local slots per lexical context, including loop state | 64 |
+| Expanded UTF-8 source per submission including whitespace | 3,840 bytes |
+| Instructions including retained definitions | 2,048 |
+| Wide literals including large integers, floats and text references | 384 |
+| Decoded text pool | 4,096 bytes |
+| Array storage | 512 integers |
+| Global bindings including constants | 64 |
+| Local slots per lexical context including loop state | 64 |
 | Functions | 32 |
+| Parameter descriptors across functions | 256 |
 | Pending calls | 32 |
-| Shared value stack, including locals | 256 |
-| Nested blocks and expression parsing levels | 24 |
-| Bytes in a binding or function name | 32 |
+| Shared value stack including locals | 256 |
+| Combined block and expression nesting levels | 24 |
+| Binding or function name | 32 bytes |
 
-Function-defining submissions keep their code. Retained definitions, shadowed globals and referenced text consume session space. Temporary code and unused trailing string data are released between submissions. Use `:reset` to reclaim the entire session. A reset releases configured external digital outputs to inputs. Use `Pin::led().off();` explicitly when you need the LED off.
-
-## Examples
-
-[Hello and squares](../examples/hello.mr) finishes on its own. [Blink](../examples/blink.mr) runs until Ctrl-C. [Button](../examples/button.mr) expects a switch between GP15 and ground. Follow the [board pinout and electrical specifications](https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html) before connecting external hardware.
+Submissions defining functions keep their compiled code. Retained definitions, shadowed globals and referenced text consume session space. Temporary code and unused trailing data are released between submissions. Projects use `mod name;` in a file to combine helpers before compilation. See [working with multiple files](cli.md#reuse-a-helper) and the [rolling average project](../examples/monitor/).

@@ -1,0 +1,4 @@
+// Read the chip ID of a BME280 configured at address 0x76.
+// Use GP4 for SDA and GP5 for SCL with suitable external pull-ups.
+let bus = I2c::new(4, 5);
+print(bus.read_reg(0x76, 0xd0));

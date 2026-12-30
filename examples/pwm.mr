@@ -1,0 +1,11 @@
+// GP0 is a PWM output. Use a current-limiting resistor with an external LED.
+let lamp = Pwm::new(0, 1000);
+for step in 0..101 {
+    lamp.duty(step * 10);
+    sleep(10);
+}
+for step in 0..101 {
+    lamp.duty(1000 - step * 10);
+    sleep(10);
+}
+lamp.duty(0);
