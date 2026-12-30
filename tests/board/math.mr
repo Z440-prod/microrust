@@ -1,0 +1,31 @@
+// Numerical identities with a tolerance for single-precision operations.
+fn close(a: f32, b: f32) {
+    assert(math::fabs(a - b) < 0.00001);
+}
+let angle = math::pi() / 6.0;
+close(math::degrees(angle), 30.0);
+close(math::radians(360.0), math::tau());
+close(math::sin(angle), 0.5);
+close(math::cos(angle), math::sqrt(3.0) / 2.0);
+close(math::tan(math::atan(0.75)), 0.75);
+close(math::asin(0.5), angle);
+close(math::acos(0.5), 2.0 * angle);
+close(math::atan2(1.0, -1.0), 2.3561945);
+close(math::sinh(-0.5), -0.5210953);
+close(math::cosh(0.5), 1.127626);
+close(math::tanh(0.5), 0.4621172);
+close(math::hypot(3.0, 4.0), 5.0);
+close(math::cbrt(-27.0), -3.0);
+close(math::pow(-2.0, 3.0), -8.0);
+close(math::exp(1.0), math::e());
+close(math::log(0.25), -1.3862944);
+close(math::log2(128.0), 7.0);
+close(math::log10(1000.0), 3.0);
+close(math::log1p(math::expm1(0.01)), 0.01);
+close(math::copysign(2.5, -0.0), -2.5);
+close(math::fmod(-7.5, 2.0), -1.5);
+close(math::floor(-2.75), -3.0);
+close(math::ceil(-2.75), -2.0);
+close(math::round(-2.5), -3.0);
+close(math::trunc(-2.75), -2.0);
+print("OK");

@@ -93,7 +93,7 @@ The source checkout includes an additional [BME280 and BMP280 project](examples/
 | --- | --- | --- |
 | Pico | GP25 | Booted and tested the UF2 in an RP2040 emulator |
 | Pico 2 | GP25 | Cross-built and matched the UF2 to the ELF |
-| Pico 2 W | CYW43439 GPIO 0 | Cross-built and matched the UF2 to the ELF. Tested the new CLI on 0.2.0 hardware |
+| Pico 2 W | CYW43439 GPIO 0 | Flashed and verified over USB. All 117 built-ins and all 16 module imports passed on the physical board |
 
 [GPIO and ADC](docs/peripherals.md) cover GP0–22, GP26–28 and the die sensor. PWM uses GP0. [I²C, SPI and UART](docs/buses.md) have fixed pin assignments. The Pico 2 W uses separately licensed chip firmware for its LED.
 
@@ -101,7 +101,7 @@ microRust has its own syntax and runtime. It cannot run Python files, MicroPytho
 
 ## Evidence and development
 
-On three Linux desktop workloads MicroPython took **1.22–2.43×** as long at the median. microRust used **68 KiB more private memory** at the median. The Pico 2 W firmware reserves 58,292 bytes of static RAM. Desktop figures cannot establish a speed or RAM advantage on the board. See [measurements and raw data](benchmarks/README.md) and [what ran on each target](docs/verification.md).
+On three Linux desktop workloads MicroPython took **1.22–2.43×** as long at the median. microRust used **68 KiB more private memory** at the median. The Pico 2 W firmware reserves 58,292 bytes of static RAM. A 150 MHz Pico 2 W took a median **27.873 ms** to generate and filter 1,000 simulated samples. Desktop figures cannot establish a speed or RAM advantage on the board. See [measurements and raw data](benchmarks/README.md) and [what ran on each target](docs/verification.md).
 
 - [Moving a MicroPython project to microRust](docs/porting.md) covers packet layouts, ADC and PWM scaling, and an SHT31 with a humidity display.
 - [How MicroPython works on the Pico family](docs/micropython.md) follows source through compilation, memory management, USB and hardware.

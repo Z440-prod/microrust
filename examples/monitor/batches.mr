@@ -1,0 +1,18 @@
+mod filter;
+
+fn pass() -> i32 {
+    let mut last = 0;
+    for i in 0..1000 {
+        last = smooth((i * 37 + 123) & 4095);
+    }
+    last
+}
+
+for round in 0..32 {
+    let start = micros();
+    let result = pass();
+    let elapsed = ticks_diff(micros(), start);
+    assert(result == 2248);
+    assert(samples.sum() == 35976);
+    print(elapsed);
+}

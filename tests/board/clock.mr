@@ -1,0 +1,14 @@
+let clock = machine::freq();
+assert(clock == 125000000 || clock == 150000000);
+assert(machine::adc_uv(2048, 3300000) == 1650000);
+let c = machine::temp_c(876);
+assert(c > 27.1 && c < 27.2);
+let ms = time::ticks_ms();
+let us = time::ticks_us();
+time::sleep_us(500);
+time::sleep_ms(2);
+assert(time::ticks_diff(time::ticks_us(), us) >= 2400);
+assert(time::ticks_diff(time::ticks_ms(), ms) >= 2);
+let end = time::ticks_add(2147483647, 3);
+assert(time::ticks_diff(end, 2147483647) == 3);
+print("OK");

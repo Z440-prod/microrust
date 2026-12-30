@@ -102,6 +102,12 @@ wait "$pid"
 paste - - - - - - < results.txt
 ```
 
+## Pico 2 W filter timing
+
+The [on-board program](../examples/monitor/batches.mr) ran on a physical Pico 2 W using the published microRust 0.3.0 image at 150 MHz. Each of 32 batches generated 1,000 deterministic 12-bit samples, checked their range and updated a 16-sample rolling average. Every batch returned 2,248 and a window sum of 35,976. The median time was **27,873 µs** per batch, ranging from **27,833 to 27,977 µs**. All [32 readings](pico2w.csv) are included without warm-up exclusions.
+
+Reproduce it with `microrust send examples/monitor/batches.mr` from the main-branch source checkout. The timer includes sample generation and the filter calls. Real ADC conversion, the final result assertions and USB printing are outside the timed region. The same board ran only microRust. This test makes no speed comparison with another firmware.
+
 ## Firmware size
 
 | Target | UF2 file bytes | Flash span, bytes | Static RAM, bytes | Static RAM in 0.2.0, bytes |
@@ -112,4 +118,19 @@ paste - - - - - - < results.txt
 
 On Pico 2 W, the 0.3.0 standard library and bus support bring the static RAM span up by **160 bytes** (0.28%) compared with 0.2.0. The Arm VM occupies 29,632 bytes, up from 29,628. The flash span grew by 92,436 bytes. The [instruction format](../src/code.rs) packs each instruction into four bytes and each source location into three, with a separate pool for wide literals. See the [0.2.0 measurements](https://github.com/Z440-prod/microrust/blob/v0.2.0/benchmarks/README.md#firmware-size) and [verification record](../docs/verification.md).
 
-Sizes come from release ELF program headers and converted UF2 files. After each [board build](../docs/boards.md#build-from-source), inspect `readelf -lW target/$target/release/microrust-pico`. Flash span ends at the last initialized load byte including initial RAM data. For nonempty LOAD segments use the highest physical address plus file size, minus `0x10000000`. For RAM take the highest RAM virtual address plus memory size, minus `0x20000000`. This includes alignment and the fixed VM allocation. UF2 adds block headers and padding. The Pico 2 W image includes the CYW43439 chip firmware. Stack high-water marks and peak live RAM were not measured.
+Sizes come from release ELF program headers and converted UF2 files. After each [board build](../docs/boards.md#build-from-source), inspect `readelf -lW target/$target/release/microrust-pico`. Flash span ends at the last initialized load byte including initial RAM data. For nonempty LOAD segments use the highest physical address plus file size, minus `0x10000000`. For RAM take the highest RAM virtual address plus memory size, minus `0x20000000`. This includes alignment and the fixed VM allocation. UF2 adds block headers and padding. The Pico 2 W image includes the CYW43439 chip firmware. Physical stack high-water marks and peak live RAM were not measured.
+
+## Emulated stack use
+
+These observations use the **original Pico RP2040 firmware** in the [emulator harness described in the verification record](../docs/verification.md#pico-in-an-emulator). They are separate from physical Pico 2 W timings. After the USB handshake, the harness sampled the main core’s stack pointer after each emulated instruction from the beginning of each upload until the next prompt. Each transfer used the release UF2 with its normal compiler and USB protocol. The starting stack address from the image is `0x20042000`.
+
+| Submitted program | Expanded source bytes | Lowest observed SP | Stack distance, bytes |
+| --- | ---: | --- | ---: |
+| [Math](../tests/board/math.mr) | 1,087 | `0x20040be8` | 5,144 |
+| [Messages](../tests/board/messages.mr) | 1,817 | `0x20040598` | 6,760 |
+| [Samples](../tests/board/samples.mr) | 1,340 | `0x20040b94` | 5,228 |
+| [Clocks](../tests/board/clock.mr) | 496 | `0x20040c6c` | 5,012 |
+| [Telemetry](../examples/telemetry.mr) | 752 | `0x20040960` | 5,792 |
+| [Bosch sensor demo](../examples/environment/demo.mr) | 3,293 | `0x20040c70` | 5,008 |
+
+The largest stack distance in this set was **6,760 bytes**. Adding the 40,756-byte static span gives 47,516 bytes for that modeled run. The stack pointer can reserve unwritten space. The measurement excludes startup, other application paths and unmodeled hardware activity. It is neither a worst-case bound nor a comparison to another interpreter.

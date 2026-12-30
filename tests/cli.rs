@@ -4,6 +4,12 @@ use std::{fs, path::PathBuf, process::Command};
 
 const HELLO: &str = "Hello, microRust!\n1\n4\n9\n16\n";
 const TELEMETRY: &str = "{\"mean\":2048,\"packet\":\"0Af4BwgIMAg=\",\"crc16\":19786}\n";
+const BOARD_CASES: [&str; 4] = [
+    "tests/board/math.mr",
+    "tests/board/samples.mr",
+    "tests/board/messages.mr",
+    "tests/board/clock.mr",
+];
 
 fn run(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_microrust"))
@@ -168,6 +174,53 @@ fn check_accepts_hardware_code_without_running_it() {
         run(&["check", "examples/temperature.mr"]),
         "examples/temperature.mr: OK\n"
     );
+}
+
+#[test]
+fn board_cases_cover_the_complete_native_catalog() {
+    let mut source = String::new();
+    for path in BOARD_CASES {
+        let body = fs::read_to_string(path).unwrap();
+        if body.contains("machine::freq()") {
+            run(&["check", path]);
+        } else {
+            assert_eq!(run(&["run", path]), "OK\n", "{path}");
+        }
+        source.push_str(&body);
+    }
+    for (module, function, _) in microrust::library::signatures() {
+        let call = format!("{module}::{function}(");
+        assert!(source.contains(&call), "missing board case for {call}");
+    }
+}
+
+#[test]
+#[ignore = "interrupts MICRORUST_PORT and exercises the 0.3.0 standard library"]
+fn usb_standard_library() {
+    let device =
+        std::env::var("MICRORUST_PORT").expect("set MICRORUST_PORT to a microRust console");
+    for path in BOARD_CASES {
+        assert_eq!(run(&["send", &device, path]), "OK\n", "{path}");
+    }
+    let demo = "examples/environment/demo.mr";
+    assert_eq!(run(&["send", &device, demo]), run(&["run", demo]));
+    let project = Scratch::new("usb-modules");
+    let entry = project.0.join("main.mr");
+    for item in fs::read_dir("libraries").unwrap() {
+        let path = item.unwrap().path();
+        if path.extension().is_none_or(|s| s != "mr") {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        run(&["add", name, project.0.to_str().unwrap()]);
+        // Check the board compiler and initializers without talking to an external part.
+        project.write("main.mr", &format!("mod {name};\nprint(\"OK\");"));
+        assert_eq!(
+            run(&["send", &device, entry.to_str().unwrap()]),
+            "OK\n",
+            "{name}"
+        );
+    }
 }
 
 #[test]
