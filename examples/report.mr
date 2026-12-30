@@ -1,0 +1,11 @@
+// Report die temperature on a Pico. The sensor measures the chip, not the room.
+let sensor = Adc::temp();
+let mut samples = [0; 8];
+for i in 0..samples.len() {
+    samples[i] = sensor.read();
+    time::sleep_ms(10);
+}
+let raw = i32(math::round(statistics::median(samples)));
+let report = json::add_i32("{}", "clock_hz", machine::freq());
+let report2 = json::add_i32(report, "adc", raw);
+print(json::add_f32(report2, "die_c", machine::temp_c(raw)));

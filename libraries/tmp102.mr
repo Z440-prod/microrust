@@ -1,0 +1,12 @@
+// Read a TMP102 temperature in Celsius in normal or extended mode.
+let mut tmp102_data = [0; 2];
+
+fn tmp102_celsius(bus: I2c, addr: i32) -> f32 {
+    assert(addr >= 0x48 && addr <= 0x4b);
+    bus.read_reg_into(addr, 0, tmp102_data);
+    let word = tmp102_data[0] * 256 + tmp102_data[1];
+    // D0 distinguishes a 13-bit reading from the usual 12-bit reading.
+    let shift = 4 - (word & 1);
+    let signed = (word ^ 0x8000) - 0x8000;
+    f32(signed >> shift) / 16.0
+}

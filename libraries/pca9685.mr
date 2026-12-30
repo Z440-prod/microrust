@@ -1,0 +1,32 @@
+// Set one PCA9685 PWM frequency and independent 12-bit channel widths.
+let mut pca9685_packet = [0; 5];
+
+fn pca9685_init(bus: I2c, addr: i32, hz: i32) {
+    assert(addr >= 0x40 && addr <= 0x77 && addr != 0x70);
+    assert(hz >= 24 && hz <= 1526);
+    assert(bus.read_reg(addr, 0) & 0x40 == 0);
+    let rate = hz * 4096;
+    let divider = (25000000 + rate / 2) / rate;
+    // Shut down all channels before sleeping to change PRE_SCALE.
+    bus.write_reg(addr, 0xfd, 0x10);
+    bus.write_reg(addr, 0, 0x30);
+    bus.write_reg(addr, 1, 4);
+    bus.write_reg(addr, 0xfe, divider - 1);
+    bus.write_reg(addr, 0, 0x20);
+    sleep(1);
+}
+
+fn pca9685_ticks(bus: I2c, addr: i32, channel: i32, ticks: i32) {
+    assert(addr >= 0x40 && addr <= 0x77 && addr != 0x70);
+    assert(channel >= 0 && channel < 16);
+    assert(ticks >= 0 && ticks <= 4096);
+    // A burst requires auto-increment and an awake internal oscillator.
+    assert(bus.read_reg(addr, 0) & 0x70 == 0x20);
+    pca9685_packet[0] = 6 + 4 * channel;
+    pca9685_packet[2] = 0;
+    pca9685_packet[3] = ticks & 255;
+    pca9685_packet[4] = (ticks >> 8) & 15;
+    if ticks == 0 { pca9685_packet[4] = 16; }
+    if ticks == 4096 { pca9685_packet[2] = 16; }
+    bus.write(addr, pca9685_packet);
+}

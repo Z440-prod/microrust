@@ -144,7 +144,7 @@ async fn execute(vm: &mut Vm, board: &mut Board<'_>, tx: &mut Tx) -> Result<(), 
                 }
                 Value::Unit
             }
-            Event::Io(action) => board.perform(action).await.map_err(|message| Error {
+            Event::Io(action) => board.perform(action, vm).await.map_err(|message| Error {
                 at: vm.position(),
                 message,
             })?,

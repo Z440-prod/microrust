@@ -1,0 +1,39 @@
+// Configure and use MCP23017 pins in the default BANK=0 register layout.
+fn mcp23017_mask(addr: i32, pin: i32) -> i32 {
+    assert(addr >= 0x20 && addr <= 0x27);
+    assert(pin >= 0 && pin < 16);
+    1 << (pin % 8)
+}
+
+fn mcp23017_input(bus: I2c, addr: i32, pin: i32, pull_up: bool) {
+    let mask = mcp23017_mask(addr, pin);
+    assert(mask != 128);
+    let port = pin / 8;
+    bus.write_reg(addr, port, bus.read_reg(addr, port) | mask);
+    let reg = 0x0c + port;
+    let mut pulls = bus.read_reg(addr, reg) & !mask;
+    if pull_up { pulls = pulls | mask; }
+    bus.write_reg(addr, reg, pulls);
+}
+
+fn mcp23017_read(bus: I2c, addr: i32, pin: i32) -> bool {
+    let mask = mcp23017_mask(addr, pin);
+    assert(mask != 128);
+    bus.read_reg(addr, 0x12 + pin / 8) & mask != 0
+}
+
+fn mcp23017_set(bus: I2c, addr: i32, pin: i32, high: bool) {
+    let mask = mcp23017_mask(addr, pin);
+    let reg = 0x14 + pin / 8;
+    let mut latch = bus.read_reg(addr, reg) & !mask;
+    if high { latch = latch | mask; }
+    bus.write_reg(addr, reg, latch);
+}
+
+fn mcp23017_output(bus: I2c, addr: i32, pin: i32, high: bool) {
+    // Preload the output latch before enabling the driver.
+    mcp23017_set(bus, addr, pin, high);
+    let port = pin / 8;
+    let mask = mcp23017_mask(addr, pin);
+    bus.write_reg(addr, port, bus.read_reg(addr, port) & !mask);
+}

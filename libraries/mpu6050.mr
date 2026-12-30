@@ -1,0 +1,41 @@
+// Capture all MPU6050 axes and die temperature in one 14-byte burst.
+let mut mpu6050_data = [0; 14];
+let mut mpu6050_valid = false;
+
+fn mpu6050_init(bus: I2c, addr: i32) {
+    assert(addr == 0x68 || addr == 0x69);
+    mpu6050_valid = false;
+    assert(bus.read_reg(addr, 0x75) == 0x68);
+    bus.write_reg(addr, 0x6b, 1);
+    bus.write_reg(addr, 0x6c, 0);
+    bus.write_reg(addr, 0x1b, 0);
+    bus.write_reg(addr, 0x1c, 0);
+    sleep(100);
+}
+
+fn mpu6050_read(bus: I2c, addr: i32) {
+    assert(addr == 0x68 || addr == 0x69);
+    mpu6050_valid = false;
+    bus.read_reg_into(addr, 0x3b, mpu6050_data);
+    mpu6050_valid = true;
+}
+
+fn mpu6050_raw(index: i32) -> i32 {
+    assert(mpu6050_valid && index >= 0 && index < 7);
+    let word = mpu6050_data[2 * index] * 256 + mpu6050_data[2 * index + 1];
+    (word ^ 0x8000) - 0x8000
+}
+
+fn mpu6050_accel_g(axis: i32) -> f32 {
+    assert(axis >= 0 && axis < 3);
+    f32(mpu6050_raw(axis)) / 16384.0
+}
+
+fn mpu6050_gyro_dps(axis: i32) -> f32 {
+    assert(axis >= 0 && axis < 3);
+    f32(mpu6050_raw(axis + 4)) / 131.0
+}
+
+fn mpu6050_celsius() -> f32 {
+    f32(mpu6050_raw(3)) / 340.0 + 36.53
+}

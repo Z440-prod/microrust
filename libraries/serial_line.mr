@@ -1,0 +1,41 @@
+// Read and write UTF-8 lines over UART with a whole-line timeout.
+let mut serial_line_data = [0; 129];
+let mut serial_line_used = 0;
+let mut serial_line_size = -1;
+
+fn serial_read_line(port: Uart, timeout_ms: i32) -> i32 {
+    assert(timeout_ms > 0);
+    serial_line_size = -1;
+    let start = millis();
+    while ticks_diff(millis(), start) < timeout_ms {
+        let byte = port.read_byte();
+        if byte == -1 {
+            time::sleep_us(100);
+        } else if byte == 10 {
+            let mut n = serial_line_used;
+            serial_line_used = 0;
+            if n > 129 { return -2; }
+            if n > 0 && serial_line_data[n - 1] == 13 { n -= 1; }
+            if n > 128 { return -2; }
+            serial_line_size = n;
+            return n;
+        } else {
+            // Reserve byte 129 for CR. Saturate at 130 until the next LF.
+            if serial_line_used < 129 { serial_line_data[serial_line_used] = byte; }
+            if serial_line_used < 130 { serial_line_used += 1; }
+        }
+    }
+    -1
+}
+
+fn serial_line_text() -> str {
+    assert(serial_line_size >= 0);
+    text::decode(serial_line_data, serial_line_size)
+}
+
+fn serial_write_line(port: Uart, line: str) {
+    assert(line.len() <= 128);
+    assert(text::find(line, "\n") == -1 && text::find(line, "\r") == -1);
+    for i in 0..line.len() { port.write_byte(text::byte_at(line, i)); }
+    port.write_byte(10);
+}

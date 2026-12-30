@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod packages;
 mod project;
 mod serial;
 
@@ -21,6 +22,8 @@ const USAGE: &str = concat!(
 
   microrust                       Desktop prompt with simulated pins
   microrust init NAME             Create a starter project in a new directory
+  microrust libs [NAME]           Browse built-ins and bundled source libraries
+  microrust add NAME|FILE.mr [DIR] Install a source library in an existing directory
   microrust run FILE              Run locally
   microrust check FILE            Compile without I/O
   microrust repl [PORT]           Connect to a board
@@ -40,6 +43,8 @@ struct Desktop {
     led: bool,
     pwm: bool,
     i2c: bool,
+    spi: bool,
+    uart: bool,
 }
 
 impl Desktop {
@@ -51,6 +56,8 @@ impl Desktop {
             led: false,
             pwm: false,
             i2c: false,
+            spi: false,
+            uart: false,
         }
     }
 
@@ -59,11 +66,16 @@ impl Desktop {
             Action::Print(v) => writeln!(io::stdout().lock(), "{}", vm.display(v))?,
             Action::Micros => return Ok(Value::Int(self.start.elapsed().as_micros() as i32)),
             Action::Millis => return Ok(Value::Int(self.start.elapsed().as_millis() as i32)),
-            Action::Sleep(ms) => {
-                let mut left = ms;
+            Action::ClockHz => return Err("system clock requires a Pico".into()),
+            Action::Sleep(_) | Action::SleepUs(_) => {
+                let mut left = match action {
+                    Action::Sleep(ms) => u64::from(ms) * 1000,
+                    Action::SleepUs(us) => u64::from(us),
+                    _ => unreachable!(),
+                };
                 while left > 0 && !STOP.load(Ordering::Relaxed) {
-                    let step = left.min(10);
-                    thread::sleep(Duration::from_millis(step.into()));
+                    let step = left.min(10_000);
+                    thread::sleep(Duration::from_micros(step));
                     left -= step;
                 }
             }
@@ -88,9 +100,37 @@ impl Desktop {
                 self.i2c = true;
                 return Ok(Value::I2c);
             }
-            Action::I2cRead(..) | Action::I2cWrite(..) => {
+            Action::I2cRead(..)
+            | Action::I2cWrite(..)
+            | Action::I2cReadInto(..)
+            | Action::I2cWriteFrom(..)
+            | Action::I2cProbe(_) => {
                 return Err("I2C transfer needs a real Pico".into());
             }
+            Action::Spi(_) => {
+                if [16, 18, 19].iter().any(|&p| self.pins[p].is_some()) {
+                    return Err("SPI pins are already configured as GPIO".into());
+                }
+                self.spi = true;
+                return Ok(Value::Spi);
+            }
+            Action::Uart(_) => {
+                if self.pins[12].is_some() || self.pins[13].is_some() {
+                    return Err("UART pins are already configured as GPIO".into());
+                }
+                self.uart = true;
+                return Ok(Value::Uart);
+            }
+            Action::SpiByte(_) | Action::SpiBuffer(..) => {
+                return Err("SPI transfer needs a real Pico".into());
+            }
+            Action::UartRead | Action::UartWrite(_) | Action::UartWriteFrom(_) => {
+                return Err("UART transfer needs a real Pico".into());
+            }
+            Action::Configure(16 | 18 | 19, _) if self.spi => {
+                return Err("GPIO in use by SPI".into());
+            }
+            Action::Configure(12 | 13, _) if self.uart => return Err("GPIO in use by UART".into()),
             Action::Configure(0, _) if self.pwm => return Err("GP0 is in use by PWM".into()),
             Action::Configure(4 | 5, _) if self.i2c => {
                 return Err("GP4 and GP5 are in use by I2C".into());
@@ -230,6 +270,10 @@ fn cli() -> Result<()> {
             Ok(())
         }
         [cmd, name] if cmd == "init" => project::init(name),
+        [cmd] if cmd == "libs" => packages::list(None),
+        [cmd, name] if cmd == "libs" => packages::list(Some(name)),
+        [cmd, name] if cmd == "add" => packages::add(name, "."),
+        [cmd, name, dir] if cmd == "add" => packages::add(name, dir),
         [cmd] if cmd == "repl" => serial::terminal(None),
         [cmd, port] if cmd == "repl" => serial::terminal(Some(port)),
         [cmd, rest @ ..] if matches!(cmd.as_str(), "run" | "check" | "send" | "save") => {

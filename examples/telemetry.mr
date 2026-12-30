@@ -1,0 +1,16 @@
+// Pack simulated 12-bit samples into a compact, printable message.
+let readings = [2000, 2040, 2056, 2096];
+let mut packet = [0; 8];
+struct::pack_into("<4H", packet, 0, readings);
+let summary = json::add_i32("{}", "mean", i32(statistics::mean(readings)));
+let data = json::add_str(summary, "packet", base64::encode(packet));
+let message = json::add_i32(data, "crc16", binascii::crc16(packet));
+print(message);
+
+// Verify the complete round trip before accepting the samples.
+let mut bytes = [0; 8];
+let mut decoded = [0; 4];
+assert(base64::decode(json::get_str(message, "packet"), bytes) == 8);
+assert(binascii::crc16(bytes) == json::get_i32(message, "crc16"));
+struct::unpack_from("<4H", bytes, 0, decoded);
+assert(array::equals(readings, decoded));

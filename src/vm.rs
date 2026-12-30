@@ -8,6 +8,8 @@ const READ_ONLY: u16 = 1 << 15;
 #[path = "code.rs"]
 mod code;
 use code::Code;
+#[path = "library/mod.rs"]
+pub mod library;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -29,12 +31,16 @@ pub enum Value {
     Array(u16, u16),
     Pwm,
     I2c,
+    Spi,
+    Uart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Print(Value),
     Sleep(u32),
+    SleepUs(u32),
+    ClockHz,
     Millis,
     Micros,
     Configure(u8, Mode),
@@ -46,6 +52,17 @@ pub enum Action {
     I2c,
     I2cRead(u8, u8),
     I2cWrite(u8, u8, u8),
+    I2cProbe(u8),
+    I2cReadInto(u8, Option<u8>, Value),
+    I2cWriteFrom(u8, Value),
+    Spi(u32),
+    SpiByte(u8),
+    /// True for a full-duplex transfer, false for transmit only.
+    SpiBuffer(Value, bool),
+    Uart(u32),
+    UartRead,
+    UartWrite(u8),
+    UartWriteFrom(Value),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +74,7 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Builtin {
+    Library(library::Native),
     Print,
     Sleep,
     Millis,
@@ -81,6 +99,16 @@ pub(crate) enum Builtin {
     I2c,
     I2cRead,
     I2cWrite,
+    I2cProbe,
+    I2cReadInto(bool),
+    I2cWriteFrom,
+    Spi,
+    SpiByte,
+    SpiTransfer,
+    Uart,
+    UartRead,
+    UartWrite,
+    WriteBytes,
     At(Slot),
     ReadOnly,
 }
@@ -194,6 +222,7 @@ pub struct Vm {
     retained: usize,
     committed_functions: usize,
     data: Vec<i32, { crate::ARRAY_WORDS }>,
+    rng: u32,
     waiting: bool,
     at: usize,
 }
@@ -221,6 +250,8 @@ impl Vm {
             retained: 0,
             committed_functions: 0,
             data: Vec::new(),
+            // Keep the static VM zero-initialized so it needs no flash image.
+            rng: 0,
             waiting: false,
             at: 0,
         }
@@ -232,6 +263,7 @@ impl Vm {
         self.program.strings.clear();
         self.program.params.clear();
         self.data.clear();
+        self.rng = 0;
         self.retained = 0;
         self.committed_functions = 0;
         self.stop();
@@ -293,6 +325,11 @@ impl Vm {
     /// Append one submission. If compilation fails, leave previous definitions intact.
     pub fn compile(&mut self, source: &str) -> Result<(), Error> {
         self.stop();
+        if source.len() <= crate::MAX_SOURCE
+            && self.program.strings.len() + source.len() > self.program.strings.capacity()
+        {
+            self.compact_text();
+        }
         let p = &mut self.program;
         let checkpoint = (
             p.globals.len(),
@@ -384,6 +421,73 @@ impl Vm {
         Ok(i)
     }
 
+    fn array_range(
+        &self,
+        value: Value,
+        writing: bool,
+    ) -> Result<core::ops::Range<usize>, &'static str> {
+        let Value::Array(start, len) = value else {
+            return Err("expected an array");
+        };
+        if writing && start & READ_ONLY != 0 {
+            return Err("array is read-only");
+        }
+        let start = usize::from(start & !READ_ONLY);
+        let end = start + usize::from(len);
+        if end > self.data.len() || len == 0 {
+            return Err("invalid array handle");
+        }
+        Ok(start..end)
+    }
+
+    fn check_buffer(
+        &self,
+        value: Value,
+        writing: bool,
+        bytes: bool,
+    ) -> Result<core::ops::Range<usize>, &'static str> {
+        let range = self.array_range(value, writing)?;
+        if range.len() > peripherals::MAX_TRANSFER {
+            return Err("bus buffer exceeds 256 bytes");
+        }
+        if bytes
+            && self.data[range.clone()]
+                .iter()
+                .any(|b| !(0..=255).contains(b))
+        {
+            return Err("buffer elements must be bytes in 0..255");
+        }
+        Ok(range)
+    }
+
+    /// Validate a buffer handle and return the exact bus transfer length.
+    pub fn buffer_len(&self, value: Value) -> Result<usize, &'static str> {
+        Ok(self.check_buffer(value, false, false)?.len())
+    }
+
+    /// Copy an outbound array only after verifying every byte.
+    pub fn read_buffer(&self, value: Value, out: &mut [u8]) -> Result<usize, &'static str> {
+        let range = self.check_buffer(value, false, true)?;
+        let n = range.len();
+        let out = out.get_mut(..n).ok_or("transfer buffer too small")?;
+        for (byte, word) in out.iter_mut().zip(&self.data[range]) {
+            *byte = *word as u8;
+        }
+        Ok(n)
+    }
+
+    /// Commit a complete inbound transfer. Short responses leave the array unchanged.
+    pub fn write_buffer(&mut self, value: Value, bytes: &[u8]) -> Result<(), &'static str> {
+        let range = self.check_buffer(value, true, false)?;
+        if bytes.len() != range.len() {
+            return Err("incorrect transfer length");
+        }
+        for (word, byte) in self.data[range].iter_mut().zip(bytes) {
+            *word = i32::from(*byte);
+        }
+        Ok(())
+    }
+
     /// Borrow text directly so USB transmission needs no second copy of the source.
     pub fn text(&self, value: Value) -> Option<&str> {
         let Value::Text(a, b) = value else {
@@ -457,6 +561,7 @@ impl Vm {
     fn builtin(&mut self, op: Builtin) -> Result<Option<Action>, Error> {
         use Builtin::*;
         let value = match op {
+            Library(op) => return self.call_library(op),
             Check(kind) => {
                 let v = self.pop()?;
                 Kind::of(v).require(kind, self.position())?;
@@ -519,6 +624,58 @@ impl Vm {
                 }
                 Value::Int(self.int()?.clamp(low, high))
             }
+            Spi => {
+                let hz = peripherals::spi_hz(self.int()?).map_err(|s| self.fail(s))?;
+                return Ok(Some(Action::Spi(hz)));
+            }
+            Uart => {
+                let baud = peripherals::uart_baud(self.int()?).map_err(|s| self.fail(s))?;
+                return Ok(Some(Action::Uart(baud)));
+            }
+            SpiByte | UartWrite => {
+                let b = self.bus_byte()?;
+                return Ok(Some(match (op, self.pop()?) {
+                    (SpiByte, Value::Spi) => Action::SpiByte(b),
+                    (UartWrite, Value::Uart) => Action::UartWrite(b),
+                    _ => return Err(self.fail("incorrect bus for byte transfer")),
+                }));
+            }
+            UartRead => {
+                if self.pop()? != Value::Uart {
+                    return Err(self.fail("expected a UART"));
+                }
+                return Ok(Some(Action::UartRead));
+            }
+            SpiTransfer | WriteBytes | I2cReadInto(_) | I2cWriteFrom => {
+                let buffer = self.pop()?;
+                let writable = matches!(op, SpiTransfer | I2cReadInto(_));
+                self.check_buffer(buffer, writable, !matches!(op, I2cReadInto(_)))
+                    .map_err(|s| self.fail(s))?;
+                let action = if matches!(op, I2cReadInto(_) | I2cWriteFrom) {
+                    let reg = if matches!(op, I2cReadInto(true)) {
+                        Some(self.bus_byte()?)
+                    } else {
+                        None
+                    };
+                    let addr = peripherals::address(self.int()?).map_err(|s| self.fail(s))?;
+                    if self.pop()? != Value::I2c {
+                        return Err(self.fail("expected an I2C bus"));
+                    }
+                    if matches!(op, I2cWriteFrom) {
+                        Action::I2cWriteFrom(addr, buffer)
+                    } else {
+                        Action::I2cReadInto(addr, reg, buffer)
+                    }
+                } else {
+                    match (op, self.pop()?) {
+                        (SpiTransfer, Value::Spi) => Action::SpiBuffer(buffer, true),
+                        (WriteBytes, Value::Spi) => Action::SpiBuffer(buffer, false),
+                        (WriteBytes, Value::Uart) => Action::UartWriteFrom(buffer),
+                        _ => return Err(self.fail("incorrect bus for buffer transfer")),
+                    }
+                };
+                return Ok(Some(action));
+            }
             Pwm => {
                 let hz = peripherals::pwm_hz(self.int()?).map_err(|s| self.fail(s))?;
                 if self.int()? != 0 {
@@ -539,6 +696,13 @@ impl Vm {
                     return Err(self.fail("I2C requires GP4 SDA and GP5 SCL"));
                 }
                 return Ok(Some(Action::I2c));
+            }
+            I2cProbe => {
+                let addr = peripherals::address(self.int()?).map_err(|s| self.fail(s))?;
+                if self.pop()? != Value::I2c {
+                    return Err(self.fail("expected an I2C bus"));
+                }
+                return Ok(Some(Action::I2cProbe(addr)));
             }
             I2cRead | I2cWrite => {
                 let write = if matches!(op, I2cWrite) {
@@ -819,6 +983,8 @@ impl fmt::Display for DisplayValue<'_> {
             Value::Array(_, n) => write!(f, "array[{n}]"),
             Value::Pwm => f.write_str("PWM(GP0)"),
             Value::I2c => f.write_str("I2C0(GP4, GP5)"),
+            Value::Spi => f.write_str("SPI0(GP18, GP19, GP16)"),
+            Value::Uart => f.write_str("UART0(GP12, GP13)"),
             Value::Text(a, b) => f.write_str(
                 self.1
                     .get(a as usize..b as usize)

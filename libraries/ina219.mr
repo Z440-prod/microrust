@@ -1,0 +1,16 @@
+// Read INA219 bus millivolts and signed shunt microvolts.
+let mut ina219_data = [0; 2];
+
+fn ina219_bus_mv(bus: I2c, addr: i32) -> i32 {
+    assert(addr >= 0x40 && addr <= 0x4f);
+    bus.read_reg_into(addr, 2, ina219_data);
+    let word = ina219_data[0] * 256 + ina219_data[1];
+    (word >> 3) * 4
+}
+
+fn ina219_shunt_uv(bus: I2c, addr: i32) -> i32 {
+    assert(addr >= 0x40 && addr <= 0x4f);
+    bus.read_reg_into(addr, 1, ina219_data);
+    let word = ina219_data[0] * 256 + ina219_data[1];
+    ((word ^ 0x8000) - 0x8000) * 10
+}

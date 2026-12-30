@@ -89,7 +89,9 @@ fn desktop_reserves_pins_until_reset() {
         .unwrap();
     child.stdin.take().unwrap().write_all(
         b"Pwm::new(0, 1000);\nPin::out(0);\n:reset\nPin::out(0);\nPwm::new(0, 500);\n:reset\n\
-          I2c::new(4, 5);\nPin::input(4);\nPin::out(5);\n:reset\nPin::input(5);\nI2c::new(4, 5);\n:quit\n"
+          I2c::new(4, 5);\nPin::input(4);\nPin::out(5);\n:reset\nPin::input(5);\nI2c::new(4, 5);\n:reset\n\
+          Spi::new(1000000);\nPin::input(16);\nPin::out(18);\nPin::out(19);\n:reset\nPin::input(19);\nSpi::new(1000000);\n:reset\n\
+          Uart::new(115200);\nPin::input(13);\nPin::out(12);\n:reset\nPin::input(12);\nUart::new(115200);\n:quit\n"
     ).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
@@ -100,6 +102,17 @@ fn desktop_reserves_pins_until_reset() {
         "{errors}"
     );
     assert_eq!(errors.matches("in use by I2C").count(), 2, "{errors}");
+    for (name, count) in [("SPI", 3), ("UART", 2)] {
+        assert_eq!(
+            errors.matches(&format!("in use by {name}")).count(),
+            count,
+            "{errors}"
+        );
+        assert!(
+            errors.contains(&format!("{name} pins are already configured as GPIO")),
+            "{errors}"
+        );
+    }
     assert!(
         errors.contains("GP4 or GP5 is already configured as GPIO"),
         "{errors}"

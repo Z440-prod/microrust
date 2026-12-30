@@ -1,0 +1,26 @@
+// Sample one ADS1115 input against ground at 125 microvolts per count.
+let mut ads1115_config = [1, 0, 0x83];
+let mut ads1115_data = [0; 2];
+
+fn ads1115_raw(bus: I2c, addr: i32, channel: i32) -> i32 {
+    assert(addr >= 0x48 && addr <= 0x4b);
+    assert(channel >= 0 && channel < 4);
+    // A busy converter ignores the start bit. Reject a stale conversion.
+    bus.read_reg_into(addr, 1, ads1115_data);
+    assert(ads1115_data[0] & 0x80 != 0);
+    ads1115_config[1] = 0xc3 + 16 * channel;
+    bus.write(addr, ads1115_config);
+    for attempt in 0..5 {
+        sleep(3);
+        bus.read_reg_into(addr, 1, ads1115_data);
+        if ads1115_data[0] & 0x80 != 0 { break; }
+    }
+    assert(ads1115_data[0] == ads1115_config[1] && ads1115_data[1] == 0x83);
+    bus.read_reg_into(addr, 0, ads1115_data);
+    let word = ads1115_data[0] * 256 + ads1115_data[1];
+    (word ^ 0x8000) - 0x8000
+}
+
+fn ads1115_volts(bus: I2c, addr: i32, channel: i32) -> f32 {
+    f32(ads1115_raw(bus, addr, channel)) / 8000.0
+}

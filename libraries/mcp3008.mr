@@ -1,0 +1,22 @@
+// Sample any of eight single-ended MCP3008 inputs over SPI.
+let mut mcp3008_data = [0; 3];
+
+fn mcp3008_raw(bus: Spi, cs: Output, channel: i32) -> i32 {
+    assert(channel >= 0 && channel < 8);
+    mcp3008_data[0] = 1;
+    mcp3008_data[1] = (8 + channel) << 4;
+    mcp3008_data[2] = 0;
+    let start = micros();
+    cs.off();
+    bus.transfer(mcp3008_data);
+    cs.on();
+    // Bound the entire read to catch long pauses during conversion.
+    assert(ticks_diff(micros(), start) < 1200);
+    assert((mcp3008_data[1] & 4) == 0);
+    (mcp3008_data[1] & 3) * 256 + mcp3008_data[2]
+}
+
+fn mcp3008_volts(bus: Spi, cs: Output, channel: i32, vref: f32) -> f32 {
+    assert(vref > 0.0 && vref <= 5.5);
+    f32(mcp3008_raw(bus, cs, channel)) * vref / 1024.0
+}

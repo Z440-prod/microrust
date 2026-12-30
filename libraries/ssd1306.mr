@@ -1,0 +1,45 @@
+// Draw and upload eight-row pages on a 128x64 I2C SSD1306 OLED.
+let ssd1306_config = [
+    0, 0xae, 0xd5, 0x80, 0xa8, 63, 0xd3, 0, 0x40,
+    0x20, 2, 0xa1, 0xc8, 0xda, 0x12, 0x81, 0x7f, 0xd9, 0xf1,
+    0xdb, 0x20, 0x2e, 0xa4, 0xa6
+];
+let ssd1306_on = [0, 0x8d, 0x14, 0xaf];
+let mut ssd1306_position = [0, 0, 0, 0x10];
+let mut ssd1306_data = [0; 129];
+
+fn ssd1306_fill(bits: i32) {
+    assert(bits >= 0 && bits <= 255);
+    for i in 1..129 { ssd1306_data[i] = bits; }
+}
+
+fn ssd1306_column(x: i32, bits: i32) {
+    assert(x >= 0 && x < 128 && bits >= 0 && bits <= 255);
+    ssd1306_data[x + 1] = bits;
+}
+
+fn ssd1306_pixel(x: i32, y: i32, on: bool) {
+    assert(x >= 0 && x < 128 && y >= 0 && y < 8);
+    let mask = 1 << y;
+    let mut bits = ssd1306_data[x + 1] & !mask;
+    if on { bits = bits | mask; }
+    ssd1306_data[x + 1] = bits;
+}
+
+fn ssd1306_show(bus: I2c, addr: i32, page: i32) {
+    assert(addr == 0x3c || addr == 0x3d);
+    assert(page >= 0 && page < 8);
+    ssd1306_position[1] = 0xb0 + page;
+    ssd1306_data[0] = 0x40;
+    bus.write(addr, ssd1306_position);
+    bus.write(addr, ssd1306_data);
+}
+
+fn ssd1306_init(bus: I2c, addr: i32) {
+    assert(addr == 0x3c || addr == 0x3d);
+    bus.write(addr, ssd1306_config);
+    ssd1306_fill(0);
+    for page in 0..8 { ssd1306_show(bus, addr, page); }
+    bus.write(addr, ssd1306_on);
+    sleep(100);
+}

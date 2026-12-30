@@ -1,0 +1,14 @@
+// Take one high-resolution BH1750 light reading in lux.
+let bh1750_power = [0x01];
+let bh1750_high = [0x20];
+let mut bh1750_data = [0; 2];
+
+fn bh1750_lux(bus: I2c, addr: i32) -> f32 {
+    assert(addr == 0x23 || addr == 0x5c);
+    bus.write(addr, bh1750_power);
+    bus.write(addr, bh1750_high);
+    sleep(180);
+    bus.read_into(addr, bh1750_data);
+    let raw = bh1750_data[0] * 256 + bh1750_data[1];
+    f32(raw * 5) / 6.0
+}

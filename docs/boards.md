@@ -12,19 +12,21 @@ Use the model printed on the board. Pico 2 and Pico 2 W both report RP2350 in BO
 
 ## Use a prebuilt image
 
-Download [the firmware archive and checksums](https://github.com/Z440-prod/microrust/releases/tag/v0.2.0). From the folder where you saved both files, run the following commands. Use the board feature from the table. The example uses Pico 2 W.
+Download [the firmware archive and checksums](https://github.com/Z440-prod/microrust/releases/tag/v0.3.0). From the folder where you saved both files, run the following commands. Use the board feature from the table. The example uses Pico 2 W.
 
 ```sh
 set -eu
-grep '  microrust-0.2.0-firmware.zip$' SHA256SUMS | sha256sum -c -
-unzip microrust-0.2.0-firmware.zip
-cd microrust-0.2.0-firmware
+grep '  microrust-0.3.0-firmware.zip$' SHA256SUMS | sha256sum -c -
+unzip microrust-0.3.0-firmware.zip
+cd microrust-0.3.0-firmware
 sha256sum -c SHA256SUMS
 board=pico2w
 picotool info -a "microrust-$board.uf2"
 ```
 
-Check the board name, then skip to [Protect existing flash](#protect-existing-flash). The separate [Linux x86-64 download](https://github.com/Z440-prod/microrust/releases/download/v0.2.0/microrust-0.2.0-linux-x86_64.tar.gz) contains the CLI and examples. Run `./microrust` in that extracted folder in place of `target/release/microrust`.
+Check the board name, then skip to [Protect existing flash](#protect-existing-flash). The separate [Linux x86-64 download](https://github.com/Z440-prod/microrust/releases/download/v0.3.0/microrust-0.3.0-linux-x86_64.tar.gz) contains the CLI and examples. Run `./microrust` in that extracted folder in place of `target/release/microrust`.
+
+Use the 0.3.0 CLI and firmware together for the standard library, SPI and UART. The source format and startup sectors from 0.2.0 are unchanged. Test a saved project against the new compiler before updating the board. An existing valid startup program can run on the next boot.
 
 ## Build from source
 

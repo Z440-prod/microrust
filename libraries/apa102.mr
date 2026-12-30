@@ -1,0 +1,24 @@
+// Send packed RGB pixels to an APA102C strip on a dedicated SPI bus.
+let apa102_start = [0; 4];
+let mut apa102_frame = [0; 4];
+
+fn apa102_rgb(red: i32, green: i32, blue: i32) -> i32 {
+    assert(red >= 0 && red <= 255 && green >= 0 && green <= 255 && blue >= 0 && blue <= 255);
+    (red << 16) | (green << 8) | blue
+}
+
+fn apa102_show(bus: Spi, pixels: Array, brightness: i32) {
+    assert(brightness >= 0 && brightness <= 31);
+    for i in 0..pixels.len() { assert(pixels[i] >= 0 && pixels[i] <= 0xffffff); }
+    bus.write(apa102_start);
+    apa102_frame[0] = 0xe0 | brightness;
+    for i in 0..pixels.len() {
+        let rgb = pixels[i];
+        apa102_frame[1] = rgb & 255;
+        apa102_frame[2] = (rgb >> 8) & 255;
+        apa102_frame[3] = rgb >> 16;
+        bus.write(apa102_frame);
+    }
+    // Advance the final pixel through n-1 clock edges with data low.
+    for i in 0..max(1, (pixels.len() + 14) / 16) { bus.transfer_byte(0); }
+}

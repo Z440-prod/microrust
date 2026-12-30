@@ -1,0 +1,37 @@
+// Drive one MAX7219 or MAX7221 8x8 LED matrix over SPI.
+let mut max7219_cmd = [0; 2];
+
+fn max7219_write(bus: Spi, cs: Output, reg: i32, value: i32) {
+    // Keep all eight rows scanned and display test off.
+    assert(value >= 0 && value <= 255);
+    assert((reg >= 1 && reg <= 8) || (reg == 9 && value == 0)
+        || (reg == 10 && value <= 15) || (reg == 11 && value == 7)
+        || (reg == 12 && value <= 1) || (reg == 15 && value == 0));
+    max7219_cmd[0] = reg;
+    max7219_cmd[1] = value;
+    cs.off();
+    bus.write(max7219_cmd);
+    cs.on();
+}
+
+fn max7219_row(bus: Spi, cs: Output, row: i32, bits: i32) {
+    assert(row >= 0 && row < 8);
+    max7219_write(bus, cs, row + 1, bits);
+}
+
+fn max7219_init(bus: Spi, cs: Output, intensity: i32) {
+    assert(intensity >= 0 && intensity <= 15);
+    max7219_write(bus, cs, 12, 0);
+    max7219_write(bus, cs, 15, 0);
+    max7219_write(bus, cs, 9, 0);
+    max7219_write(bus, cs, 11, 7);
+    max7219_write(bus, cs, 10, intensity);
+    for i in 0..8 { max7219_row(bus, cs, i, 0); }
+    max7219_write(bus, cs, 12, 1);
+}
+
+fn max7219_show(bus: Spi, cs: Output, rows: Array) {
+    assert(rows.len() == 8);
+    for i in 0..8 { assert(rows[i] >= 0 && rows[i] <= 255); }
+    for i in 0..8 { max7219_row(bus, cs, i, rows[i]); }
+}

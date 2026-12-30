@@ -3,6 +3,7 @@
 use std::{fs, path::PathBuf, process::Command};
 
 const HELLO: &str = "Hello, microRust!\n1\n4\n9\n16\n";
+const TELEMETRY: &str = "{\"mean\":2048,\"packet\":\"0Af4BwgIMAg=\",\"crc16\":19786}\n";
 
 fn run(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_microrust"))
@@ -144,6 +145,15 @@ fn desktop_hello() {
 }
 
 #[test]
+fn desktop_telemetry() {
+    assert_eq!(run(&["run", "examples/telemetry.mr"]), TELEMETRY);
+    assert_eq!(
+        run(&["check", "examples/report.mr"]),
+        "examples/report.mr: OK\n"
+    );
+}
+
+#[test]
 fn sensor_project_runs_with_simulated_data_and_checks_with_real_adc() {
     assert_eq!(run(&["run", "examples/monitor/demo.mr"]), "2248\n");
     assert_eq!(
@@ -185,6 +195,14 @@ fn usb_sensor_projects_and_recovery() {
     source.push_str(&"x".repeat(microrust::MAX_SOURCE - source.len()));
     scratch.write("main.mr", &source);
     assert_eq!(run(&["send", &device, file]), "🦀 café\n");
+    assert_eq!(run(&["send", &device, "examples/telemetry.mr"]), TELEMETRY);
+    let report = run(&["send", &device, "examples/report.mr"]);
+    assert!(report.starts_with("{\"clock_hz\":"), "{report}");
+    assert!(
+        report.contains(",\"adc\":") && report.contains(",\"die_c\":"),
+        "{report}"
+    );
+    assert!(report.ends_with("}\n"), "{report}");
     assert_eq!(
         run(&["send", &device, "examples/monitor/demo.mr"]),
         "2248\n"

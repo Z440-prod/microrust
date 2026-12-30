@@ -1,0 +1,39 @@
+// Measure SHT31 temperature and relative humidity with both CRCs checked.
+let sht31_command = [0x24, 0];
+let mut sht31_data = [0; 6];
+let mut sht31_valid = false;
+
+fn sht31_crc(word: i32) -> i32 {
+    assert(word >= 0 && word <= 65535);
+    let mut crc = 0xff;
+    for i in 0..2 {
+        crc = crc ^ ((word >> (8 - 8 * i)) & 255);
+        for bit in 0..8 {
+            crc = crc << 1;
+            if crc & 256 != 0 { crc = crc ^ 0x131; }
+        }
+    }
+    crc
+}
+
+fn sht31_read(bus: I2c, addr: i32) -> bool {
+    assert(addr == 0x44 || addr == 0x45);
+    sht31_valid = false;
+    bus.write(addr, sht31_command);
+    sleep(16);
+    bus.read_into(addr, sht31_data);
+    let t = sht31_data[0] * 256 + sht31_data[1];
+    let h = sht31_data[3] * 256 + sht31_data[4];
+    sht31_valid = sht31_crc(t) == sht31_data[2] && sht31_crc(h) == sht31_data[5];
+    sht31_valid
+}
+
+fn sht31_celsius() -> f32 {
+    assert(sht31_valid);
+    -45.0 + 175.0 * f32(sht31_data[0] * 256 + sht31_data[1]) / 65535.0
+}
+
+fn sht31_humidity() -> f32 {
+    assert(sht31_valid);
+    100.0 * f32(sht31_data[3] * 256 + sht31_data[4]) / 65535.0
+}

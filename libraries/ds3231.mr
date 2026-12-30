@@ -1,0 +1,54 @@
+// Read and set a DS3231 calendar clock for 2000 through 2099.
+let mut ds3231_data = [0; 7];
+let mut ds3231_fields = [0; 7];
+let mut ds3231_packet = [0; 8];
+let ds3231_days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+fn ds3231_validate(time: Array) {
+    assert(time.len() == 7);
+    assert(time[0] >= 2000 && time[0] <= 2099);
+    assert(time[1] >= 1 && time[1] <= 12);
+    let mut days = ds3231_days[time[1] - 1];
+    if time[1] == 2 && time[0] % 4 == 0 { days += 1; }
+    assert(time[2] >= 1 && time[2] <= days);
+    assert(time[3] >= 1 && time[3] <= 7);
+    assert(time[4] >= 0 && time[4] < 24);
+    assert(time[5] >= 0 && time[5] < 60);
+    assert(time[6] >= 0 && time[6] < 60);
+}
+
+fn ds3231_set(bus: I2c, time: Array) {
+    ds3231_validate(time);
+    for i in 0..7 {
+        let n = time[i] % 100;
+        ds3231_packet[7 - i] = n / 10 * 16 + n % 10;
+    }
+    bus.write(0x68, ds3231_packet);
+    // Clear OSF, preserve EN32kHz and leave both write-zero alarm flags alone.
+    let status = bus.read_reg(0x68, 0x0f);
+    if status & 0x80 != 0 { bus.write_reg(0x68, 0x0f, (status & 8) | 3); }
+}
+
+fn ds3231_read(bus: I2c, mut time: Array) -> bool {
+    assert(time.len() == 7);
+    if bus.read_reg(0x68, 0x0f) & 0x80 != 0 { return false; }
+    bus.read_reg_into(0x68, 0, ds3231_data);
+    let h = ds3231_data[2];
+    let twelve = h & 0x40 != 0;
+    assert(h < 128);
+    if twelve { ds3231_data[2] = h & 0x1f; }
+    for i in 0..7 {
+        let b = ds3231_data[i];
+        assert(b <= 0x99 && (b & 15) <= 9);
+        ds3231_fields[6 - i] = (b >> 4) * 10 + (b & 15);
+    }
+    if twelve {
+        assert(ds3231_fields[4] >= 1 && ds3231_fields[4] <= 12);
+        ds3231_fields[4] %= 12;
+        if h & 0x20 != 0 { ds3231_fields[4] += 12; }
+    }
+    ds3231_fields[0] += 2000;
+    ds3231_validate(ds3231_fields);
+    for i in 0..7 { time[i] = ds3231_fields[i]; }
+    true
+}

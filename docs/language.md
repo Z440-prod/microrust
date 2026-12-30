@@ -27,7 +27,7 @@ Type annotations are optional. `fn twice(x) { x * 2 }` accepts an argument whose
 - `let count = 3;` creates an immutable binding. `let mut count: i32 = 0;` allows `=`, `+=`, `-=`, `*=`, `/=` and `%=`. A later `let` can shadow an earlier binding. Functions keep the bindings visible when compiled.
 - Braces scope locals. Function arguments are immutable unless declared `mut`. Names use ASCII letters, digits and underscores and cannot begin with a digit. Use `//` for a comment.
 - A top-level `const WINDOW: i32 = 16;` names a nonnegative integer literal. You can also use an earlier constant as the value. The compiler substitutes the number where it is used.
-- Annotations accept `i32`, `f32`, `bool`, `str`, `Array` and the hardware types `Input`, `Output`, `Adc`, `Pwm` and `I2c`. The compiler infers known types from initializers. An unannotated function can return different kinds of value. Checks that depend on the result run when the value becomes available.
+- Annotations accept `i32`, `f32`, `bool`, `str`, `Array` and the hardware types `Input`, `Output`, `Adc`, `Pwm`, `I2c`, `Spi` and `Uart`. The compiler infers known types from initializers. An unannotated function can return different kinds of value. Checks that depend on the result run when the value becomes available.
 
 ### Numbers and text
 
@@ -55,7 +55,7 @@ print(f32(samples.sum()) / f32(samples.len()));
 
 Create integer arrays in top-level bindings. `[value; count]` evaluates the initial value once. The count must be a positive literal or constant. A list can hold 1–255 values. The session can store 512 integers across all arrays. Indexes start at zero and are checked at each access. `.sum()` checks for integer overflow.
 
-Arrays pass by handle. `let view = samples;` creates a read-only view of the same storage. A change through `samples` is visible through `view`. Copying that view into a `mut` binding cannot restore write permission. Array equality compares handles, including their access flag. Compare elements in a loop to test contents.
+Arrays pass by handle. `let view = samples;` creates a read-only view of the same storage. A change through `samples` is visible through `view`. Copying that view into a `mut` binding cannot restore write permission. Array equality compares handles, including their access flag. Use `array::equals(a, b)` to compare contents and `array::copy(dst, src)` to copy values between equal-length arrays.
 
 ## Branches and loops
 
@@ -83,7 +83,13 @@ while n < 8 {
 | `micros()`, `millis()` | Low 32 bits of the elapsed counter, interpreted as signed |
 | `ticks_diff(now, then)` | Signed wrapping difference for readings from the same clock |
 
-Use `ticks_diff(millis(), start)` for an elapsed interval shorter than 2³¹ ticks. A plain subtraction across the signed boundary can overflow. See [pins, ADC, PWM and I²C](peripherals.md) for the hardware calls.
+Use `ticks_diff(millis(), start)` for an elapsed interval shorter than 2³¹ ticks. A plain subtraction across the signed boundary can overflow. See [pins, ADC and PWM](peripherals.md) and [I²C, SPI and UART](buses.md) for the hardware calls.
+
+## Standard library and modules
+
+Write `math::sqrt(9.0)` or `text::concat("GP", text::from_int(17))` at the prompt. The compiler checks the number and known types of arguments. Use `microrust libs` in your shell to see the catalog and `microrust libs math` to see signatures. The [standard library](stdlib.md) is available on both the Pico and desktop. `machine::freq()` needs a Pico.
+
+`mod name;` loads a sibling source file in a CLI project. The imported definitions share the surrounding scope. See [offline modules and drivers](packages.md) for installation and naming.
 
 ## Errors and recovery
 
@@ -100,7 +106,8 @@ The compiler emits instructions into fixed-capacity arrays. Names resolve to slo
 | Expanded UTF-8 source per submission including whitespace | 3,840 bytes |
 | Instructions including retained definitions | 2,048 |
 | Wide literals including large integers, floats and text references | 384 |
-| Decoded text pool | 4,096 bytes |
+| Shared UTF-8 pool including literals | 4,096 bytes |
+| Newly constructed text per result | 1,024 bytes |
 | Array storage | 512 integers |
 | Global bindings including constants | 64 |
 | Local slots per lexical context including loop state | 64 |
@@ -110,5 +117,7 @@ The compiler emits instructions into fixed-capacity arrays. Names resolve to slo
 | Shared value stack including locals | 256 |
 | Combined block and expression nesting levels | 24 |
 | Binding or function name | 32 bytes |
+
+The VM reclaims unused computed strings when it needs space. Live text in bindings and on the value stack survives compaction. Literal offsets stay fixed, so a retained literal can pin earlier storage. Compaction takes time and can affect timing-sensitive loops. Use fixed arrays to process raw bytes.
 
 Submissions defining functions keep their compiled code. Retained definitions, shadowed globals and referenced text consume session space. Temporary code and unused trailing data are released between submissions. Projects use `mod name;` in a file to combine helpers before compilation. See [working with multiple files](cli.md#reuse-a-helper) and the [rolling average project](../examples/monitor/).

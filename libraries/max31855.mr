@@ -1,0 +1,29 @@
+// Read a MAX31855 thermocouple, reference junction and fault flags over SPI.
+let mut max31855_data = [0; 4];
+let mut max31855_valid = false;
+
+fn max31855_read(bus: Spi, cs: Output) -> i32 {
+    max31855_valid = false;
+    array::fill(max31855_data, 0);
+    cs.off();
+    bus.transfer(max31855_data);
+    cs.on();
+    let flags = max31855_data[3] & 7;
+    // D17 and D3 are reserved. D16 summarizes the three fault bits.
+    if (max31855_data[1] & 2) != 0 || (max31855_data[3] & 8) != 0 { return -1; }
+    if ((max31855_data[1] & 1) != 0) != (flags != 0) { return -1; }
+    max31855_valid = flags == 0;
+    flags
+}
+
+fn max31855_celsius() -> f32 {
+    assert(max31855_valid);
+    let word = max31855_data[0] * 256 + max31855_data[1];
+    f32(bits::signed(word >> 2, 14)) / 4.0
+}
+
+fn max31855_junction_celsius() -> f32 {
+    assert(max31855_valid);
+    let word = max31855_data[2] * 256 + max31855_data[3];
+    f32(bits::signed(word >> 4, 12)) / 16.0
+}

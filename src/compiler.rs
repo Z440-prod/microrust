@@ -1,7 +1,7 @@
 use crate::{
     Error, LED, MAX_SOURCE, Position, TEMPERATURE,
     lexer::{Lexer, Token},
-    peripherals,
+    library, peripherals,
     types::Kind,
     vm::{Binary, BranchKind, Builtin, Function, Global, Mode, Name, Op, Program, Slot, Value},
 };
@@ -770,6 +770,15 @@ impl<'s> Compiler<'_, 's> {
                     "duty" => (Builtin::Duty, 1),
                     "read_reg" => (Builtin::I2cRead, 2),
                     "write_reg" => (Builtin::I2cWrite, 3),
+                    "read_reg_into" => (Builtin::I2cReadInto(true), 3),
+                    "read_into" => (Builtin::I2cReadInto(false), 2),
+                    "probe" => (Builtin::I2cProbe, 1),
+                    "write" if ty == Kind::I2c => (Builtin::I2cWriteFrom, 2),
+                    "write" => (Builtin::WriteBytes, 1),
+                    "transfer" => (Builtin::SpiTransfer, 1),
+                    "transfer_byte" => (Builtin::SpiByte, 1),
+                    "read_byte" => (Builtin::UartRead, 0),
+                    "write_byte" => (Builtin::UartWrite, 1),
                     _ => return Err(pos.error("unknown method")),
                 };
                 ty = ty.method(method, pos)?;
@@ -851,8 +860,13 @@ impl<'s> Compiler<'_, 's> {
                     Pwm if i == 1 => peripherals::pwm_hz(n).map(|_| ()),
                     Duty => peripherals::duty(n).map(|_| ()),
                     I2c if i32::from(i) + 4 != n => Err("I2C requires GP4 SDA and GP5 SCL"),
-                    I2cRead | I2cWrite if i == 0 => peripherals::address(n).map(|_| ()),
-                    I2cRead | I2cWrite => peripherals::byte(n).map(|_| ()),
+                    I2cRead | I2cWrite | I2cProbe | I2cReadInto(_) | I2cWriteFrom if i == 0 => {
+                        peripherals::address(n).map(|_| ())
+                    }
+                    I2cRead | I2cWrite | UartWrite | SpiByte => peripherals::byte(n).map(|_| ()),
+                    I2cReadInto(true) if i == 1 => peripherals::byte(n).map(|_| ()),
+                    Spi => peripherals::spi_hz(n).map(|_| ()),
+                    Uart => peripherals::uart_baud(n).map(|_| ()),
                     _ => Ok(()),
                 };
                 result.map_err(|msg| pos.error(msg))?;
@@ -868,6 +882,11 @@ impl<'s> Compiler<'_, 's> {
                     .map_err(|_| pos.error("set expects true or false"))?,
                 Some(Assert) => kind.require(Kind::Bool, pos)?,
                 Some(AsInt | AsFloat) => kind.numeric(pos)?,
+                Some(I2cReadInto(_) | I2cWriteFrom | SpiTransfer | WriteBytes)
+                    if i + 1 == arity =>
+                {
+                    self.check(kind, Kind::Array, pos)?;
+                }
                 _ => kind.require(Kind::Int, pos)?,
             }
         }
@@ -878,6 +897,21 @@ impl<'s> Compiler<'_, 's> {
         use Builtin::*;
         if self.take("::")? {
             let method = self.name()?;
+            if let Some(function) = library::lookup(name, method) {
+                let signature = function.signature();
+                self.expect("(", "expected '('")?;
+                for (i, &expected) in signature.args.iter().enumerate() {
+                    if i > 0 {
+                        self.expect(",", "expected another argument")?;
+                    }
+                    let at = self.token.pos;
+                    let actual = self.expr(1)?;
+                    self.check(actual, expected, at)?;
+                }
+                self.expect(")", "expected ')' or fewer arguments")?;
+                self.emit(Op::Builtin(Library(function)), pos)?;
+                return Ok(signature.result);
+            }
             let (op, args) = match (name, method) {
                 ("Pin", "led") | ("Adc", "temp") => {
                     let value = if name == "Pin" {
@@ -896,7 +930,13 @@ impl<'s> Compiler<'_, 's> {
                 ("Adc", "new") => (Pin(Mode::Analog), 1),
                 ("Pwm", "new") => (Pwm, 2),
                 ("I2c", "new") => (I2c, 2),
-                _ => return Err(pos.error("unknown constructor")),
+                ("Spi", "new") => (Spi, 1),
+                ("Uart", "new") => (Uart, 1),
+                _ => {
+                    return Err(
+                        pos.error("unknown library function or constructor; see microrust libs")
+                    );
+                }
             };
             self.arguments(args, Some(op), 0)?;
             self.emit(Op::Builtin(op), pos)?;
@@ -904,6 +944,8 @@ impl<'s> Compiler<'_, 's> {
                 Pin(mode) => Kind::pin(mode),
                 Pwm => Kind::Pwm,
                 I2c => Kind::I2c,
+                Spi => Kind::Spi,
+                Uart => Kind::Uart,
                 _ => unreachable!(),
             });
         }

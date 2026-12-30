@@ -1,0 +1,13 @@
+// Debounce a button with a three-word state array and wrapping millisecond ticks.
+fn debounce_update(mut state: Array, pressed: bool, now: i32, ms: i32) -> bool {
+    assert(state.len() == 3 && ms >= 0);
+    let mut level = 0;
+    if pressed { level = 1; }
+    // Stable level, candidate level, then the tick when the candidate changed.
+    if state[1] != level {
+        state[1] = level;
+        state[2] = now;
+    }
+    if ticks_diff(now, state[2]) >= ms { state[0] = level; }
+    state[0] == 1
+}

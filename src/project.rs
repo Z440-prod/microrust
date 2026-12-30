@@ -66,26 +66,7 @@ impl Project {
         if self.files.len() >= 64 {
             return Err("project exceeds 64 files".into());
         }
-        let metadata = if active.is_empty() {
-            path.metadata()
-        } else {
-            path.symlink_metadata()
-        }
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-        if !metadata.is_file() {
-            return Err(format!(
-                "{}: expected a regular file. Imported modules cannot be symlinks.",
-                path.display()
-            )
-            .into());
-        }
-        let mut source = String::new();
-        File::open(path)
-            .and_then(|f| f.take(MAX_SOURCE as u64 + 1).read_to_string(&mut source))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if source.len() > MAX_SOURCE {
-            return Err(format!("{}: source exceeds {MAX_SOURCE} bytes", path.display()).into());
-        }
+        let source = read_source(path, active.is_empty())?;
         let id = self.files.len();
         self.files.push(path.to_owned());
         active.push(id);
@@ -129,6 +110,36 @@ impl Project {
     }
 }
 
+pub(crate) fn read_source(path: &Path, allow_symlink: bool) -> Result<String> {
+    let metadata = if allow_symlink {
+        path.metadata()
+    } else {
+        path.symlink_metadata()
+    }
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "{}: expected a regular file. Imported modules cannot be symlinks.",
+            path.display()
+        )
+        .into());
+    }
+    let mut source = String::new();
+    File::open(path)
+        .and_then(|f| f.take(MAX_SOURCE as u64 + 1).read_to_string(&mut source))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if source.len() > MAX_SOURCE {
+        return Err(format!("{}: source exceeds {MAX_SOURCE} bytes", path.display()).into());
+    }
+    Ok(source)
+}
+
+pub(crate) fn valid_module_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && name.len() <= 32
+}
+
 fn directive<'a>(line: &'a str, depth: &mut usize) -> std::result::Result<Option<&'a str>, Error> {
     let mut lexer = Lexer::new(line);
     if let Some(offset) = line
@@ -145,9 +156,7 @@ fn directive<'a>(line: &'a str, depth: &mut usize) -> std::result::Result<Option
         };
         let name = lexer.next_token()?.text;
         if *depth != 0
-            || !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            || name.len() > 32
+            || !valid_module_name(name)
             || lexer.next_token()?.text != ";"
             || !lexer.next_token()?.text.is_empty()
         {

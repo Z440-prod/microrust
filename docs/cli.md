@@ -21,7 +21,18 @@ error: lights/math.mr:2:6: division by zero
   help: Check that the divisor is nonzero first.
 ```
 
-The desktop simulates digital pin levels and reports LED, GPIO and PWM changes on standard error. Program output goes to standard output. ADC measurements and I²C transfers require hardware. The simulator checks that PWM has exclusive use of GP0 and I²C has exclusive use of GP4 and GP5.
+The desktop simulates digital pin levels and reports LED, GPIO and PWM changes on standard error. Program output goes to standard output. ADC readings, board clock queries and real I²C, SPI and UART transfers require hardware. The simulator checks pin conflicts for these buses and PWM.
+
+## Find a library
+
+```sh
+microrust libs
+microrust libs json
+microrust libs debounce
+microrust add debounce lights
+```
+
+Call [native functions](stdlib.md) directly, such as `json::quote("ready")`. The last command copies `debounce.mr` into `lights`. It leaves `main.mr` unchanged. To use the helper, add `mod debounce;` on its own line. [The module guide](packages.md) includes a runnable button example and explains how to add a local file.
 
 ## Reuse a helper
 

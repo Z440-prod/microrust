@@ -19,6 +19,8 @@ pub(crate) enum Kind {
     Array,
     Pwm,
     I2c,
+    Spi,
+    Uart,
 }
 
 impl Kind {
@@ -33,6 +35,8 @@ impl Kind {
             Value::Array(..) => Self::Array,
             Value::Pwm => Self::Pwm,
             Value::I2c => Self::I2c,
+            Value::Spi => Self::Spi,
+            Value::Uart => Self::Uart,
         }
     }
 
@@ -56,9 +60,11 @@ impl Kind {
             "Adc" => Self::Adc,
             "Pwm" => Self::Pwm,
             "I2c" => Self::I2c,
+            "Spi" => Self::Spi,
+            "Uart" => Self::Uart,
             _ => {
                 return Err(pos.error(
-                    "unknown type; try i32, f32, bool, str, Array, Input, Output, Adc, Pwm or I2c",
+                    "unknown type; try i32, f32, bool, str, Array, Input, Output, Adc, Pwm, I2c, Spi or Uart",
                 ));
             }
         })
@@ -79,6 +85,8 @@ impl Kind {
             Self::Adc => "expected an ADC channel",
             Self::Pwm => "expected a PWM output",
             Self::I2c => "expected an I2C bus",
+            Self::Spi => "expected an SPI bus",
+            Self::Uart => "expected a UART",
             Self::Unit | Self::Any => "unexpected value",
         }))
     }
@@ -135,12 +143,32 @@ impl Kind {
                 self.require(Self::Pwm, pos)?;
                 Ok(Self::Unit)
             }
-            I2cRead | I2cWrite => {
-                self.require(Self::I2c, pos)?;
-                Ok(if matches!(op, I2cRead) {
+            SpiByte | SpiTransfer => {
+                self.require(Self::Spi, pos)?;
+                Ok(if matches!(op, SpiByte) {
                     Self::Int
                 } else {
                     Self::Unit
+                })
+            }
+            UartRead | UartWrite => {
+                self.require(Self::Uart, pos)?;
+                Ok(if matches!(op, UartRead) {
+                    Self::Int
+                } else {
+                    Self::Unit
+                })
+            }
+            WriteBytes => match self {
+                Self::Spi | Self::Uart | Self::Any => Ok(Self::Unit),
+                _ => Err(pos.error("write requires an I2C, SPI or UART handle")),
+            },
+            I2cRead | I2cWrite | I2cReadInto(_) | I2cWriteFrom | I2cProbe => {
+                self.require(Self::I2c, pos)?;
+                Ok(match op {
+                    I2cRead => Self::Int,
+                    I2cProbe => Self::Bool,
+                    _ => Self::Unit,
                 })
             }
             _ => Err(pos.error("unknown method")),

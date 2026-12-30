@@ -1,5 +1,21 @@
 //! Shared limits for scripts, desktop simulation and the Pico drivers.
 
+pub const MAX_TRANSFER: usize = 256;
+
+pub fn spi_hz(n: i32) -> Result<u32, &'static str> {
+    match n {
+        10_000..=8_000_000 => Ok(n as u32),
+        _ => Err("SPI frequency must be 10000..8000000 Hz"),
+    }
+}
+
+pub fn uart_baud(n: i32) -> Result<u32, &'static str> {
+    match n {
+        1_200..=1_000_000 => Ok(n as u32),
+        _ => Err("UART baud must be 1200..1000000"),
+    }
+}
+
 pub fn pwm_hz(n: i32) -> Result<u32, &'static str> {
     match n {
         10..=100_000 => Ok(n as u32),
@@ -22,7 +38,7 @@ pub fn address(n: i32) -> Result<u8, &'static str> {
 }
 
 pub fn byte(n: i32) -> Result<u8, &'static str> {
-    u8::try_from(n).map_err(|_| "I2C register and data must be 0..255")
+    u8::try_from(n).map_err(|_| "expected a byte in 0..255")
 }
 
 /// Return (divider, TOP). Keep TOP + 1 representable for a full-on output.

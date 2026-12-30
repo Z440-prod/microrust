@@ -13,7 +13,7 @@ mod types;
 mod vm;
 
 use core::fmt;
-pub use vm::{Action, Event, Mode, Value, Vm};
+pub use vm::{Action, Event, Mode, Value, Vm, library};
 
 /// One flash sector minus its commit page.
 pub const MAX_SOURCE: usize = 3840;

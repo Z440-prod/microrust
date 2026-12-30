@@ -18,6 +18,8 @@ pub(crate) enum Literal {
     Array([u8; 2]),
     Pwm,
     I2c,
+    Spi,
+    Uart,
 }
 
 pub(crate) struct Code {
@@ -134,6 +136,8 @@ impl Code {
             Value::Pin(pin, mode) => Literal::Pin(pin, mode),
             Value::Pwm => Literal::Pwm,
             Value::I2c => Literal::I2c,
+            Value::Spi => Literal::Spi,
+            Value::Uart => Literal::Uart,
         })
     }
 
@@ -150,6 +154,8 @@ impl Code {
             Literal::Pin(pin, mode) => Value::Pin(pin, mode),
             Literal::Pwm => Value::Pwm,
             Literal::I2c => Value::I2c,
+            Literal::Spi => Value::Spi,
+            Literal::Uart => Value::Uart,
         }
     }
 

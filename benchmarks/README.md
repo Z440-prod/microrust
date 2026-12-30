@@ -1,20 +1,20 @@
-# microRust 0.2.0 measurements
+# microRust 0.3.0 measurements
 
-These tests compare the desktop interpreters on one Linux x86-64 machine. A separate firmware analysis measures flash and static RAM. **The Pico 2 W ran only microRust.** The desktop timings and process memory cannot establish an on-board advantage over MicroPython.
+These tests compare the desktop interpreters on one Linux x86-64 machine. A separate firmware analysis measures flash and static RAM. The MicroPython comparison ran entirely on the desktop. The desktop timings and process memory cannot establish an on-board advantage over MicroPython.
 
 ## Three desktop workloads
 
 | Workload, 20,000 iterations | microRust median µs (min–max) | MicroPython median µs (min–max) | MicroPython time / microRust time |
 | --- | ---: | ---: | ---: |
-| Multiply, XOR and mask | 1,301.5 (712–1,393) | 1,732.5 (1,425–1,839) | 1.33 |
-| Call a small function each iteration | 1,968.5 (996–2,088) | 5,118 (4,157–5,575) | 2.60 |
-| Rolling average over 16 simulated ADC samples | 3,940.5 (2,114–4,142) | 5,118.5 (4,148–5,564) | 1.30 |
+| Multiply, XOR and mask | 743 (732–1,395) | 1,058.5 (1,032–2,230) | 1.42 |
+| Call a small function each iteration | 1,104 (1,080–2,131) | 2,686.5 (2,625–4,179) | 2.43 |
+| Rolling average over 16 simulated ADC samples | 2,229.5 (2,185–3,551) | 2,723 (2,665–3,990) | 1.22 |
 
 All 240 passes across both runtimes returned **63,985**, **36,993** and **2,528** respectively. The [raw observations](desktop.csv) include warm-ups and all outliers. For each interpreter, exclude the first two passes in each of ten processes, then take the median, minimum and maximum of the remaining 100 observations per workload. Ratios use unrounded medians.
 
 The host was an Intel Xeon E5-1650 v3 on Linux. Both executables ran sequentially pinned to logical CPU 3 with the system’s normal frequency policy. Ten pairs of fresh processes alternated which interpreter ran first. Clock frequency and system load can vary between runs. The timer inside each program measures just the call to `mix`, `calls` or `rolling`. Parsing, process startup, output and USB are excluded. Timer read overhead remains. The rolling test includes clearing its window and generating the samples.
 
-- microRust 0.2.0, Rust 1.99.1, Cargo release profile with LTO. [Script](compute.mr)
+- microRust 0.3.0, Rust 1.99.1, Cargo release profile with LTO. [Script](compute.mr)
 - [MicroPython v1.29.0](https://github.com/micropython/micropython/tree/0fd6c573ea815774668bbb16b8e197c8822368b2/ports/unix), standard Unix variant built with GCC 13.3.0, ordinary bytecode. No native or Viper decorators.
 
 The interpreters differ in language features, integer semantics, dispatch and build flags. These inputs fit both small-integer models. These timings do not predict GPIO latency, radio behavior, parsing time or overall language performance.
@@ -23,11 +23,11 @@ The interpreters differ in language features, integer semantics, dispatch and bu
 
 | Median per process after the workloads | microRust | MicroPython |
 | --- | ---: | ---: |
-| Resident set (RSS), KiB | 2,360 | 2,324 |
-| Proportional set (PSS), KiB | 663 | 751.5 |
-| Private clean + private dirty, KiB | 644 | 740 |
+| Resident set (RSS), KiB | 2,490 | 2,312 |
+| Proportional set (PSS), KiB | 797 | 726 |
+| Private clean + private dirty, KiB | 782 | 714 |
 
-microRust had **96 KiB less private memory** and **36 KiB more total resident memory** at the median. RSS counts all resident shared mappings. PSS apportions shared pages between processes. These figures include the executable, host libraries, runtime and CLI. They measure a snapshot after the work, with no claim about peak RAM or the cost of a single object. The microRust VM itself occupies 30,584 bytes on this host. See the [12 snapshots](memory.csv).
+microRust had **68 KiB more private memory** and **178 KiB more total resident memory** at the median. RSS counts all resident shared mappings. PSS apportions shared pages between processes. These figures include the executable, host libraries, runtime and CLI. They measure a snapshot after the work, with no claim about peak RAM or the cost of a single object. The microRust VM itself occupies 30,584 bytes on this host. See the [12 snapshots](memory.csv).
 
 ## Reproduce
 
@@ -104,12 +104,12 @@ paste - - - - - - < results.txt
 
 ## Firmware size
 
-| Target | UF2 file bytes | Flash span, bytes | Static RAM, bytes | Static RAM in 0.1.0, bytes |
+| Target | UF2 file bytes | Flash span, bytes | Static RAM, bytes | Static RAM in 0.2.0, bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Pico | 279,040 | 139,412 | 40,436 | 49,788 |
-| Pico 2 | 284,672 | 142,304 | 40,428 | 49,780 |
-| Pico 2 W | 828,416 | 414,000 | 58,132 | 67,316 |
+| Pico | 470,528 | 235,016 | 40,756 | 40,436 |
+| Pico 2 | 469,504 | 234,732 | 40,748 | 40,428 |
+| Pico 2 W | 1,013,248 | 506,436 | 58,292 | 58,132 |
 
-On Pico 2 W, static RAM fell by 9,184 bytes (13.6%). The VM portion fell from 35,372 to 29,628 bytes (16.2%). The flash span grew from 348,768 to 414,000 bytes. The new [instruction format](../src/code.rs) packs each instruction into four bytes and each source location into three, with a separate pool for wide literals. See the [0.1.0 measurements](https://github.com/Z440-prod/microrust/blob/v0.1.0/benchmarks/README.md#firmware-size) and [verification record](../docs/verification.md).
+On Pico 2 W, the 0.3.0 standard library and bus support bring the static RAM span up by **160 bytes** (0.28%) compared with 0.2.0. The Arm VM occupies 29,632 bytes, up from 29,628. The flash span grew by 92,436 bytes. The [instruction format](../src/code.rs) packs each instruction into four bytes and each source location into three, with a separate pool for wide literals. See the [0.2.0 measurements](https://github.com/Z440-prod/microrust/blob/v0.2.0/benchmarks/README.md#firmware-size) and [verification record](../docs/verification.md).
 
 Sizes come from release ELF program headers and converted UF2 files. After each [board build](../docs/boards.md#build-from-source), inspect `readelf -lW target/$target/release/microrust-pico`. Flash span ends at the last initialized load byte including initial RAM data. For nonempty LOAD segments use the highest physical address plus file size, minus `0x10000000`. For RAM take the highest RAM virtual address plus memory size, minus `0x20000000`. This includes alignment and the fixed VM allocation. UF2 adds block headers and padding. The Pico 2 W image includes the CYW43439 chip firmware. Stack high-water marks and peak live RAM were not measured.

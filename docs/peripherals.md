@@ -50,14 +50,18 @@ print(id);
 
 I²C0 uses GP4 for SDA and GP5 for SCL at 100 kHz. Supply suitable external pull-ups to 3.3 V if the module does not already provide them. The driver disables internal pulls. Use unshifted 7-bit addresses from `0x08` to `0x77` and one-byte registers and data from 0 to 255.
 
-`read_reg(address, register)` writes the register number then reads one byte with a repeated start. `write_reg(address, register, value)` sends the register number and a byte. Check the target device’s documentation before writing. A transfer times out after 25 ms. A missing acknowledgement can indicate a wrong address, an unpowered device or a wiring problem.
+`read_reg(address, register)` writes the register number then reads one byte with a repeated start. `write_reg(address, register, value)` sends the register number and a byte. Check the target device’s documentation before writing. Transfers time out after 25 ms for up to two data bytes and 50 ms for larger buffers. A missing acknowledgement can indicate a wrong address, an unpowered device or a wiring problem.
 
 The [example](../examples/i2c.mr) expects a BME280 configured for I²C at `0x76`. The chip ID at register `0xd0` should print as 96 (`0x60`). Check the [Bosch datasheet, sections 5.4 and 6.2](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme280-ds002.pdf) for the register and address selection. Some modules use `0x77`.
 
+## SPI, UART and block transfers
+
+Use `Spi::new(1_000_000)` for SPI0 on GP18/GP19/GP16 and `Uart::new(115_200)` for UART0 on GP12/GP13. `bus.write` and `bus.read_into` handle I²C arrays. The [bus guide](buses.md) covers byte limits, conflicts, timeouts, probes and loopback tests. Find [I²C and button modules](drivers.md) or [SPI and UART modules](serial-drivers.md) in the CLI with `microrust libs`.
+
 ## Stopping and resetting
 
-PWM and ordinary GPIO cannot both claim GP0. I²C and ordinary GPIO cannot share GP4 or GP5. Use `:reset` to release the pins before changing roles. A new `send` or `:run` also starts a fresh hardware session.
+PWM and ordinary GPIO cannot both claim GP0. GPIO cannot share pins with an active I²C, SPI or UART controller. Use `:reset` to release the pins before changing roles. A new `send` or `:run` also starts a fresh hardware session.
 
 A running program interrupted by Ctrl-C or a runtime error stops PWM. Normal completion can leave PWM running. Digital outputs and the onboard LED can retain their state after a program stops. Set outputs explicitly to the desired level. A session reset returns configured external digital outputs to inputs. Use `Pin::led().off();` to turn the LED off.
 
-The desktop simulates digital levels, checks pin conflicts and prints PWM settings. Real ADC and I²C transfers require a board. See [verification](verification.md) for the exact test coverage.
+The desktop simulates digital levels, checks pin conflicts and prints PWM settings. Real ADC readings and bus transfers require a board. See [verification](verification.md) for the exact test coverage.

@@ -1,4 +1,11 @@
-# Verification record for 0.2.0
+# Verification record for 0.3.0
+
+| Target | What ran | What remains unverified |
+| --- | --- | --- |
+| Linux x86-64 | Release CLI, library examples, project creation, diagnostics, opt-in USB client with a 0.2.0 Pico 2 W | Other desktop platforms |
+| Pico | Release UF2 in RP2040js, USB, GPIO, clocks, PWM, I²C, SPI, UART and telemetry | Physical board and electrical timing |
+| Pico 2 | Arm build, Clippy, UF2 and ELF comparisons | Boot on a physical Pico 2 |
+| Pico 2 W | Arm build, Clippy, UF2 and ELF comparisons. A real 0.2.0 target accepted projects from the new CLI | Boot and USB operation of the 0.3.0 image on a physical Pico 2 W |
 
 ## Repeatable checks
 
@@ -6,52 +13,45 @@
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo test --locked --release
 cargo check --locked --lib --no-default-features
-cargo test --locked --no-default-features --lib --test language --test storage --test peripherals
+cargo test --locked --no-default-features --lib --test language --test storage \
+  --test peripherals --test drivers --test serial_drivers --test numeric --test data
 ```
 
-The default suite passed **39 tests**. Two further USB tests require a board. Host coverage includes the compiler, packed instructions and locations, checked arithmetic, type errors before effects, array bounds, function calls, interruption, recovery, UTF-8, source limits, module resolution, diagnostics and the desktop simulator.
+The default suite passed **80 tests** in both debug and release builds. The subset with desktop features disabled passed **61 tests**. Two further USB tests require a selected board and are skipped by default.
 
-[Peripheral tests](../tests/peripherals.rs) check every supported integer PWM frequency for 125 and 150 MHz, round duty settings to counter ticks, reject pin conflicts and validate I²C actions. [Flash tests](../tests/storage.rs) inject partial erases, payload writes and header writes into an in-memory NOR model. They also corrupt a length or payload, check fallback to the previous copy and ensure unrecognized data is preserved.
+- [Language](../tests/language.rs) and [CLI](../tests/cli.rs) checks exercise functions, diagnostics, persistence across submissions, arrays, module loading, UTF-8 and the 3,840-byte limit.
+- [Numeric tests](../tests/numeric.rs) compare math functions with independent host results and exercise fixed-width bit operations, statistics, random ranges, arrays, wraparound clocks and ADC conversion. [Data tests](../tests/data.rs) cover UTF-8 boundaries, 5,000 iterations of temporary string creation, JSON, Base64, hex, checksums, byte order and preservation of buffers after errors.
+- [Library tests](../tests/packages.rs) compare the CLI to the compiler catalog, install every module, build each driver example, execute standard-library examples and reject invalid copies. [I²C and button tests](../tests/drivers.rs) and [SPI and UART tests](../tests/serial_drivers.rs) use scripted device replies to check wire bytes, sign extension, faults, timeouts, chip select and recovery.
+- [Peripheral tests](../tests/peripherals.rs) check every supported integer PWM frequency for both system clocks, duty rounding, I²C actions and GPIO conflicts. [Flash tests](../tests/storage.rs) inject partial erases and writes into an in-memory NOR model and check fallback, corruption detection and preservation of unrecognized data.
 
 ## USB tests on a board
 
-[Install microRust](boards.md) first, replace the port name and close other serial clients. The tests interrupt the running program, clear session definitions and change the onboard LED. They leave the LED off and do not write startup flash. Run one at a time because they share the USB port.
+[Install the matching 0.3.0 firmware](boards.md), select the right port and close other serial clients. These tests interrupt a running program, clear prompt definitions, exercise the onboard LED and read the chip temperature sensor. They use RAM uploads and leave startup flash alone. Run them one at a time.
 
 ```sh
 MICRORUST_PORT=/dev/ttyACM0 cargo test --locked --test cli usb_ -- --ignored --test-threads=1
 ```
 
-Both [USB tests](../tests/cli.rs) passed on a physical Pico 2 W. They check a greeting and squares, an error inside a second source file, a 3,840-byte submission with UTF-8 output, a deterministic rolling average and four readings from a live sensor project.
+The tests cover a greeting and squares, diagnostics in an imported file, a maximum-size submission containing UTF-8, the [telemetry packet](../examples/telemetry.mr), the [sensor report](../examples/report.mr), simulated input and the live monitor.
 
-## What ran
+### Pico 2 W hardware
 
-### Pico 2 W on physical hardware
-
-The original 4 MiB backup passed device verification and matched a second read. The previous microRust installation was separately backed up and verified before upgrading. Raspberry Pi picotool verified the 0.2.0 firmware during installation. The board booted and reported 150 MHz, 29,628 bytes for the VM and a 3,840-byte submission limit.
-
-- [The simulated input](../examples/monitor/demo.mr) produced **2248** after 1,000 samples on both desktop and board. [The live monitor](../examples/monitor/main.mr) processed 64 die ADC readings and printed four nominal temperatures plus elapsed milliseconds. No reference thermometer was used.
-- A submission containing an LED write followed by an invalid addition failed its compile check. The logical LED state remained off. Tests used logical readback, with no optical sensor.
-- Retained functions, float conversion, array indexing, overflow of the signed timer boundary, failed initialization and `:mem` were exercised over USB. A syntax error, division by zero, an out-of-bounds write and an incorrect transfer CRC all led to a usable prompt.
-- Ctrl-C stopped a computation loop, a 60-second sleep and an LED loop. The next function call succeeded after each interruption. The Linux client also stopped a running file on four Ctrl-C trials and recovered at the interactive prompt after three more.
-- A 591-byte expanded project saved to flash came back byte-for-byte through `:show`. Running `:run` produced 2248 and `samples.sum()` returned 35976. After `:unsave` the board confirmed startup was disabled.
-
-Hardware testing did not include power interruption during a write, cold boot of a saved program, restoration of the original backup, an external sensor or electrical measurements of external pins. The board ran only microRust during this comparison.
+A physical Pico 2 W running 0.2.0 accepted the 0.3.0 Linux CLI over USB. The [filter demo](../examples/monitor/demo.mr) returned **2248**, the [live monitor](../examples/monitor/main.mr) processed 64 ADC readings and the logical LED read back off. This compatibility check used programs supported by 0.2.0. The board stayed on 0.2.0 during these checks. The [previous verification record](https://github.com/Z440-prod/microrust/blob/v0.2.0/docs/verification.md) describes that firmware’s hardware tests.
 
 ### Pico in an emulator
 
-The actual RP2040 UF2 booted under [RP2040js](https://github.com/wokwi/rp2040js) 1.4.4 with the B1 boot ROM. A preloaded valid startup record drove GP25 before the first terminal command. USB tests covered pasted commands, typed functions, arrays, floating point, runtime errors, cancellation, length-and-CRC uploads and recovery from a bad CRC.
+The original Pico UF2 booted under [RP2040js](https://github.com/wokwi/rp2040js) 1.4.4 with the B1 boot ROM. A preloaded valid startup record drove GP25 before the first terminal command. The console reported **125 MHz**, **29,632 bytes** for the VM and a **3,840-byte** submission limit. USB tests covered typed functions, float math, array updates, cancellation, bad transfers and recovery. The telemetry example produced exactly `{"mean":2048,"packet":"0Af4BwgIMAg=","crc16":19786}` and checked the decoded result.
 
-The emulator showed GP0 transitions with a 1 kHz, 50% PWM configuration and a zero compare value after an interrupt or runtime error. A simulated I²C target answered a register read with 96 and captured a two-byte write. A missing acknowledgement and an unresponsive target both returned errors to the prompt.
+- GP0 transitioned at a 1 kHz, 50% PWM configuration. The compare value returned to zero after interruption and a runtime error.
+- A simulated I²C device exercised register reads, raw and repeated-start transactions, address rejection, timeouts and retry. A separate set of **45 scenarios** used the I²C and button driver sources with valid data and deliberate failures.
+- SPI scenarios included full-duplex transfers, invalid buffers, interruption and timeout recovery. UART scenarios included line settings, loopback and 256-byte writes at both ends of the baud range. The [three bus examples](buses.md) ran against simulated endpoints.
 
-The test harness corrected SEV event handling, the CDC request recipient and USB OUT buffer ownership timing, and supplied a virtual USB clock tick. The emulator stores reset register writes without resetting its I²C controller. With that unmodified model the controller stayed busy after a timeout. After the harness propagated the firmware’s I²C0 reset writes to the model, the next transfer succeeded. These are control-flow tests of an unmodified UF2. Electrical timing and physical recovery of a stuck bus remain unverified.
-
-### Pico 2
-
-Cross-compiled and checked as an RP2350 Arm image. It has not been run on a physical Pico 2.
+The local harness supplied SEV event handling, the CDC request recipient, USB OUT ownership timing and a virtual USB clock tick. It propagated controller reset writes into the emulator, which otherwise records them without resetting those devices. It also modeled UART queue capacity and busy time. The UF2 was unchanged. These results establish execution against simulated endpoints. They do not measure electrical timing or recovery of a physically stuck bus.
 
 ### All three images
 
-Board-specific Clippy checks passed. Raspberry Pi picotool recognized the image family and board description. Each UF2 data block was checked for magic numbers, family ID, sequence, target address and size. Payloads matched all initialized ELF load segments, the initial stack pointer fit the target RAM and the reset vector matched the ELF entry point. See [measurements](../benchmarks/README.md) for image sizes.
+Clippy passed for each board feature and target. Raspberry Pi picotool recognized the image family and board description. Each UF2 block was checked for magic numbers, family ID, sequence, target address and size. Payloads matched every initialized ELF load segment. The initial stack pointer fit the target RAM and the reset vector matched the ELF entry point. See [measurements](../benchmarks/README.md) for flash and static RAM spans.
 
-The release used Rust 1.99.1 and picotool 2.3.1. Cargo reported a future compatibility warning in the transitive build dependency `proc-macro-error2` 2.0.1. Keep the lockfile when reproducing these builds.
+The release used Rust 1.99.1 and picotool 2.3.1. Cargo reported a future compatibility warning in the transitive build dependency `proc-macro-error2` 2.0.1. Keep the lockfile when reproducing these builds. External modules, physical bus signals, cold boot during power loss, calibration and peak RAM use require further hardware tests.
