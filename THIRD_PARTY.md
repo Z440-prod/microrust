@@ -10,4 +10,4 @@ The original microRust interpreter, CLI and application source use Rust. The bui
 
 The MicroPython study and benchmark reference [MicroPython v1.29.0](https://github.com/micropython/micropython/tree/v1.29.0). The microRust firmware and CLI do not link MicroPython. The two benchmark programs implement the same small computation independently.
 
-These notices apply to third-party material. The original microRust project has no separate redistribution license selected yet.
+These notices apply to third-party material. The original microRust code is licensed under [Apache-2.0](LICENSE). These terms do not replace the licenses of the components listed above.

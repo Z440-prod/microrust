@@ -99,6 +99,6 @@ On the tested Pico 2 W, the VM occupies **29,628 bytes**. The firmware’s stati
 - [Language reference](docs/language.md) covers types, expressions, functions, arrays and limits.
 - [MicroPython study](docs/micropython.md) follows a command through the compiler, VM and Pico drivers.
 - [Verification record](docs/verification.md) explains how to rerun the tests.
-- [Third-party notices](THIRD_PARTY.md) identify boot code, driver examples and chip firmware. The original project has no license selected yet.
+- [Third-party notices](THIRD_PARTY.md) identify boot code, driver examples and chip firmware. The original microRust code is licensed under [Apache-2.0](LICENSE).
 
 The [compiler](src/compiler.rs) and [VM](src/vm.rs) share a `no_std` library that forbids unsafe code. See the [instruction format](src/code.rs), [USB console](firmware/src/console.rs) and [two-slot startup store](src/storage.rs). Run `cargo test --locked` to exercise the host suite.

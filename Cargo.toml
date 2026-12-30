@@ -6,6 +6,7 @@ resolver = "3"
 [package]
 name = "microrust"
 version = "0.2.0"
+license = "Apache-2.0"
 edition = "2024"
 description = "Interactive Rust-style scripting on Raspberry Pi Pico"
 repository = "https://github.com/Z440-prod/microrust"
