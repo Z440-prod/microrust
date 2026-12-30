@@ -85,6 +85,8 @@ The [117 built-in functions](docs/stdlib.md) need no installation. Explore signa
 
 Edit `sensor/main.mr` using the [SHT31 example](docs/drivers.md#sht31-temperature-and-humidity). Put `mod sht31;` before calling its functions. `./microrust check sensor/main.mr` checks the expanded program with file and line diagnostics. [Install your own local helpers](docs/packages.md), [connect I²C devices](docs/drivers.md) or [use SPI and UART modules](docs/serial-drivers.md).
 
+The source checkout includes an additional [BME280 and BMP280 project](examples/environment/) for 0.3.0. It uses factory calibration, emits JSON and has a desktop simulation. To copy it into a project, use `microrust add examples/environment/bme280.mr DIR` from the repository root.
+
 ## Boards and limits
 
 | Board | Onboard LED | Verification for 0.3.0 |
@@ -101,6 +103,7 @@ microRust has its own syntax and runtime. It cannot run Python files, MicroPytho
 
 On three Linux desktop workloads MicroPython took **1.22–2.43×** as long at the median. microRust used **68 KiB more private memory** at the median. The Pico 2 W firmware reserves 58,292 bytes of static RAM. Desktop figures cannot establish a speed or RAM advantage on the board. See [measurements and raw data](benchmarks/README.md) and [what ran on each target](docs/verification.md).
 
+- [Moving a MicroPython project to microRust](docs/porting.md) covers packet layouts, ADC and PWM scaling, and an SHT31 with a humidity display.
 - [How MicroPython works on the Pico family](docs/micropython.md) follows source through compilation, memory management, USB and hardware.
 - The [compiler](src/compiler.rs), [instruction format](src/code.rs), [standard library](src/library/mod.rs) and [VM](src/vm.rs) share a `no_std` crate that forbids unsafe code. See the [USB console](firmware/src/console.rs) and [two-slot startup store](src/storage.rs).
 - [Contribute a driver or native function](CONTRIBUTING.md). The original microRust code is [Apache-2.0 licensed](LICENSE). [Third-party components](THIRD_PARTY.md) retain their own terms.

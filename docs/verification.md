@@ -19,7 +19,7 @@ cargo test --locked --no-default-features --lib --test language --test storage \
   --test peripherals --test drivers --test serial_drivers --test numeric --test data
 ```
 
-The default suite passed **80 tests** in both debug and release builds. The subset with desktop features disabled passed **61 tests**. Two further USB tests require a selected board and are skipped by default.
+The tagged 0.3.0 suite passed **80 tests** in both debug and release builds. The subset with desktop features disabled passed **61 tests**. Two further USB tests require a selected board and are skipped by default.
 
 - [Language](../tests/language.rs) and [CLI](../tests/cli.rs) checks exercise functions, diagnostics, persistence across submissions, arrays, module loading, UTF-8 and the 3,840-byte limit.
 - [Numeric tests](../tests/numeric.rs) compare math functions with independent host results and exercise fixed-width bit operations, statistics, random ranges, arrays, wraparound clocks and ADC conversion. [Data tests](../tests/data.rs) cover UTF-8 boundaries, 5,000 iterations of temporary string creation, JSON, Base64, hex, checksums, byte order and preservation of buffers after errors.
@@ -48,7 +48,15 @@ The original Pico UF2 booted under [RP2040js](https://github.com/wokwi/rp2040js)
 - A simulated I²C device exercised register reads, raw and repeated-start transactions, address rejection, timeouts and retry. A separate set of **45 scenarios** used the I²C and button driver sources with valid data and deliberate failures.
 - SPI scenarios included full-duplex transfers, invalid buffers, interruption and timeout recovery. UART scenarios included line settings, loopback and 256-byte writes at both ends of the baud range. The [three bus examples](buses.md) ran against simulated endpoints.
 
+After publication the downloaded Pico UF2 also ran all five [SPI and UART modules](serial-drivers.md) against modeled peripherals. Tests checked the MCP3008 channel command and reference scaling, signed MAX31855 readings and fault frames, MAX7219 register writes, APA102C BGR order and UTF-8 line handling. All four [standard library examples](stdlib.md) passed, as did a 5,000-iteration loop creating temporary text while retaining a multibyte string view.
+
+The [combined SHT31 and SSD1306 project](porting.md#combine-a-sensor-and-display) used 2,910 bytes of expanded source. Simulated humidity of 0%, 40% and 100% produced 0, 51 and 128 lit columns on page 3. A bad sensor checksum produced an error message with zero display transactions. The packet example in the same guide printed `ff830400` under both desktop runtimes.
+
 The local harness supplied SEV event handling, the CDC request recipient, USB OUT ownership timing and a virtual USB clock tick. It propagated controller reset writes into the emulator, which otherwise records them without resetting those devices. It also modeled UART queue capacity and busy time. The UF2 was unchanged. These results establish execution against simulated endpoints. They do not measure electrical timing or recovery of a physically stuck bus.
+
+### Additional source examples on the main branch
+
+The [Bosch sensor project](../examples/environment/) was added after the 0.3.0 release. The expanded main-branch suite passed **81 tests** in debug and release builds and **62 tests** with desktop features disabled. It works with the released compiler and UF2. Tests in [the driver suite](../tests/drivers.rs) feed known trim bytes, signed coefficients and simulated raw readings to the module. They check the different BME280 and BMP280 transfer lengths, rejected chip IDs, busy status, skipped conversions and attempts to reuse stale humidity. Both simulated devices returned 25.082478 °C and 100653.25 Pa in the downloaded RP2040 UF2. The BME280 also reported 50.72677% RH. These are synthetic inputs, with no physical sensor attached.
 
 ### All three images
 

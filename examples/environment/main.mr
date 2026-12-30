@@ -1,0 +1,12 @@
+mod bme280;
+
+let bus = I2c::new(4, 5);
+sleep(10);
+let has_rh = bme280_read(bus, 0x76);
+let a = json::add_f32("{}", "celsius", bme280_celsius());
+let b = json::add_f32(a, "pa", bme280_pa());
+if has_rh {
+    print(json::add_f32(b, "rh_percent", bme280_humidity()));
+} else {
+    print(b);
+}

@@ -52,7 +52,7 @@ I²C0 uses GP4 for SDA and GP5 for SCL at 100 kHz. Supply suitable external pull
 
 `read_reg(address, register)` writes the register number then reads one byte with a repeated start. `write_reg(address, register, value)` sends the register number and a byte. Check the target device’s documentation before writing. Transfers time out after 25 ms for up to two data bytes and 50 ms for larger buffers. A missing acknowledgement can indicate a wrong address, an unpowered device or a wiring problem.
 
-The [example](../examples/i2c.mr) expects a BME280 configured for I²C at `0x76`. The chip ID at register `0xd0` should print as 96 (`0x60`). Check the [Bosch datasheet, sections 5.4 and 6.2](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme280-ds002.pdf) for the register and address selection. Some modules use `0x77`.
+The [example](../examples/i2c.mr) expects a BME280 configured for I²C at `0x76`. The chip ID at register `0xd0` should print as 96 (`0x60`). Check the [Bosch datasheet, sections 5.4 and 6.2](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme280-ds002.pdf) for the register and address selection. Some modules use `0x77`. The [environment project](../examples/environment/) in the source checkout goes on to read factory calibration and convert a complete BME280 or BMP280 sample.
 
 ## SPI, UART and block transfers
 

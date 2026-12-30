@@ -66,7 +66,14 @@ fn native_catalog_matches_compiler() {
 fn published_driver_examples_import_and_standard_library_examples_run() {
     let dir = Scratch::new("examples");
     let mut modules = BTreeSet::new();
-    for guide in ["drivers", "serial-drivers", "buses", "stdlib", "packages"] {
+    for guide in [
+        "drivers",
+        "serial-drivers",
+        "buses",
+        "stdlib",
+        "packages",
+        "porting",
+    ] {
         let text = fs::read_to_string(format!("docs/{guide}.md")).unwrap();
         for block in text.split("```rust\n").skip(1) {
             let (program, _) = block.split_once("```").unwrap();
@@ -78,7 +85,9 @@ fn published_driver_examples_import_and_standard_library_examples_run() {
                 }
             }
             fs::write(dir.0.join("main.mr"), program).unwrap();
-            let mode = if matches!(guide, "stdlib" | "packages") {
+            let mode = if matches!(guide, "stdlib" | "packages")
+                || (guide == "porting" && !program.starts_with("mod "))
+            {
                 "run"
             } else {
                 "check"

@@ -1,0 +1,82 @@
+// Forced measurement on Bosch BME280 or BMP280, using each device's trim data.
+let mut bme_trim = [0; 26];
+let mut bme_h = [0; 7];
+let mut bme_data = [0; 8];
+let mut bme_c = [0; 12];
+let mut bme_valid = false;
+let mut bme_has_rh = false;
+let mut bmp_data = [0; 6];
+let mut bme_t = 0.0;
+let mut bme_p = 0.0;
+let mut bme_rh = 0.0;
+
+fn bme_word(i: i32) -> i32 {
+    (bme_data[i]*256 + bme_data[i+1])*16 + (bme_data[i+2] >> 4)
+}
+
+fn bme_convert(humidity: bool) {
+    bme_has_rh = false;
+    bme_valid = false;
+    struct::unpack_from("<HhhH8h", bme_trim, 0, bme_c);
+    let rt = bme_word(3);
+    let rp = bme_word(0);
+    assert(rt != 0x80000 && rp != 0x80000);
+    assert(bme_c[0] > 0 && bme_c[3] > 0);
+    let d = f32(rt - 16*bme_c[0]) / 131072.0;
+    let fine = d * (8.0*f32(bme_c[1]) + d*f32(bme_c[2]));
+    bme_t = fine/5120.0;
+    let f = math::trunc(fine);
+    let x = f*0.5 - 64000.0;
+    let offset = f32(bme_c[6])*65536.0 + x*(f32(bme_c[7])*0.5 + x*f32(bme_c[8])/131072.0);
+    let gain = 1.0 + x*(f32(bme_c[4]) + x*f32(bme_c[5])/524288.0)/17179869184.0;
+    assert(gain > 0.0);
+    let p = (f32(1048576-rp) - offset/4096.0)*6250.0/(gain*f32(bme_c[3]));
+    bme_p = p + (f32(bme_c[9]) + p*(f32(bme_c[10])/32768.0 + p*f32(bme_c[11])/2147483648.0))/16.0;
+    if !humidity { bme_valid = true; return; }
+    let rh = bme_data[6]*256 + bme_data[7];
+    assert(rh != 0x8000);
+    let h2 = bits::signed(bme_h[0] + 256*bme_h[1],16);
+    let h4 = bits::signed(bme_h[3]*16 + (bme_h[4]&15),12);
+    let h5 = bits::signed(bme_h[5]*16 + (bme_h[4]>>4),12);
+    let h6 = bits::signed(bme_h[6],8);
+    let y = f - 76800.0;
+    let z = y/67108864.0;
+    let h = (f32(rh-64*h4) - f32(h5)*y/16384.0)*f32(h2)/65536.0;
+    let v = h * (1.0 + f32(h6)*z*(1.0 + f32(bme_h[2])*z));
+    bme_rh = v*(1.0 - f32(bme_trim[25])*v/524288.0);
+    if bme_rh < 0.0 { bme_rh = 0.0; }
+    if bme_rh > 100.0 { bme_rh = 100.0; }
+    bme_has_rh = true;
+    bme_valid = true;
+}
+
+fn bme280_read(bus: I2c, addr: i32) -> bool {
+    bme_valid = false;
+    assert(addr == 0x76 || addr == 0x77);
+    let chip = bus.read_reg(addr,0xd0);
+    assert(chip == 0x60 || chip == 0x58);
+    let humidity = chip == 0x60;
+    assert((bus.read_reg(addr,0xf3)&9) == 0);
+    assert((bus.read_reg(addr,0xf4)&3) == 0);
+    bus.read_reg_into(addr,0x88,bme_trim);
+    if humidity {
+        bus.read_reg_into(addr,0xe1,bme_h);
+        bus.write_reg(addr,0xf2,1);
+    }
+    bus.write_reg(addr,0xf4,0x25);
+    sleep(15);
+    assert((bus.read_reg(addr,0xf3)&9) == 0);
+    assert(bus.read_reg(addr,0xf4) == 0x24);
+    if humidity {
+        bus.read_reg_into(addr,0xf7,bme_data);
+    } else {
+        bus.read_reg_into(addr,0xf7,bmp_data);
+        for i in 0..6 { bme_data[i] = bmp_data[i]; }
+    }
+    bme_convert(humidity);
+    humidity
+}
+
+fn bme280_celsius() -> f32 { assert(bme_valid); bme_t }
+fn bme280_pa() -> f32 { assert(bme_valid); bme_p }
+fn bme280_humidity() -> f32 { assert(bme_valid && bme_has_rh); bme_rh }

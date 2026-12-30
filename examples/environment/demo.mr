@@ -1,0 +1,10 @@
+mod bme280;
+
+// Synthetic calibration and sample bytes in register order.
+binascii::unhexlify("706b436718fc7d8e43d6d00b270b8c00f9ff8c3cf8c67017004b", bme_trim);
+binascii::unhexlify("6a01001425031e", bme_h);
+binascii::unhexlify("655ac07eed007530", bme_data);
+bme_convert(true);
+print(bme280_celsius());
+print(bme280_pa());
+print(bme280_humidity());

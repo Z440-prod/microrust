@@ -13,6 +13,11 @@ use Step::*;
 #[track_caller]
 fn run(module: &str, body: &str, steps: &[Step<'_>]) -> Result<(), Error> {
     let source = fs::read_to_string(format!("libraries/{module}.mr")).unwrap();
+    run_source(module, &source, body, steps)
+}
+
+#[track_caller]
+fn run_source(module: &str, source: &str, body: &str, steps: &[Step<'_>]) -> Result<(), Error> {
     let mut vm = Vm::new();
     vm.compile(&format!("{source}\nlet bus = I2c::new(4, 5);\n{body}"))
         .unwrap_or_else(|e| panic!("{module}: {e}\n{body}"));
@@ -58,6 +63,81 @@ fn run(module: &str, body: &str, steps: &[Step<'_>]) -> Result<(), Error> {
         };
     }
     panic!("{module} did not terminate");
+}
+
+#[test]
+fn bosch_environment_uses_factory_coefficients_and_checks_for_humidity() {
+    let driver = include_str!("../examples/environment/bme280.mr");
+    let trim = [
+        112, 107, 67, 103, 24, 252, 125, 142, 67, 214, 208, 11, 39, 11, 140, 0, 249, 255, 140, 60,
+        248, 198, 112, 23, 0, 75,
+    ];
+    let frame = [0x65, 0x5a, 0xc0, 0x7e, 0xed, 0, 0x75, 0x30];
+    let mut steps = vec![
+        Read(0x76, Some(0xd0), &[0x60]),
+        Read(0x76, Some(0xf3), &[0]),
+        Read(0x76, Some(0xf4), &[0]),
+        Read(0x76, Some(0x88), &trim),
+        Read(0x76, Some(0xe1), &[0x6a, 1, 0, 20, 0x25, 3, 30]),
+        Write(0x76, &[0xf2, 1]),
+        Write(0x76, &[0xf4, 0x25]),
+        Wait(15),
+        Read(0x76, Some(0xf3), &[0]),
+        Read(0x76, Some(0xf4), &[0x24]),
+        Read(0x76, Some(0xf7), &frame),
+    ];
+    let sample = "assert(bme280_read(bus,0x76));
+        assert(math::fabs(bme280_celsius()-25.08248)<0.001);
+        assert(math::fabs(bme280_pa()-100653.25)<0.1);
+        assert(math::fabs(bme280_humidity()-50.72677)<0.001);";
+    run_source("bme280", driver, sample, &steps).unwrap();
+    steps.extend([
+        Read(0x77, Some(0xd0), &[0x58]),
+        Read(0x77, Some(0xf3), &[0]),
+        Read(0x77, Some(0xf4), &[0]),
+        Read(0x77, Some(0x88), &trim),
+        Write(0x77, &[0xf4, 0x25]),
+        Wait(15),
+        Read(0x77, Some(0xf3), &[0]),
+        Read(0x77, Some(0xf4), &[0x24]),
+        Read(0x77, Some(0xf7), &frame[..6]),
+    ]);
+    let both = format!(
+        "{sample}
+        assert(!bme280_read(bus,0x77));
+        assert(math::fabs(bme280_pa()-100653.25)<0.1);"
+    );
+    run_source("bmp280", driver, &both, &steps).unwrap();
+    assert_eq!(
+        run_source(
+            "bmp280",
+            driver,
+            &format!("{both} bme280_humidity();"),
+            &steps
+        )
+        .unwrap_err()
+        .message,
+        "assertion failed"
+    );
+    for (n, reply) in [
+        (0, Read(0x76, Some(0xd0), &[0x61])),
+        (1, Read(0x76, Some(0xf3), &[1])),
+        (2, Read(0x76, Some(0xf4), &[3])),
+        (8, Read(0x76, Some(0xf3), &[8])),
+        (9, Read(0x76, Some(0xf4), &[0x25])),
+        (10, Read(0x76, Some(0xf7), &[0x80, 0, 0, 0, 0, 0, 0, 0])),
+        (10, Read(0x76, Some(0xf7), &[0, 0, 0, 0x80, 0, 0, 0, 0])),
+        (10, Read(0x76, Some(0xf7), &[0, 0, 0, 0, 0, 0, 0x80, 0])),
+    ] {
+        let mut bad = steps[..n].to_vec();
+        bad.push(reply);
+        assert_eq!(
+            run_source("bme280", driver, "bme280_read(bus,0x76);", &bad)
+                .unwrap_err()
+                .message,
+            "assertion failed"
+        );
+    }
 }
 
 #[track_caller]
