@@ -1,0 +1,38 @@
+mod thermometer {
+    const OFFSET = 40;
+    pub const STEP = 2;
+    pub enum State { Sleep, Active }
+    pub struct Reading { pub value: i32, pub label: str }
+    pub struct Device { state: State, total: i32 }
+    fn calibrate(raw: i32) -> i32 { raw - OFFSET }
+    impl Device {
+        pub fn new() -> Self {
+            Self { total: 0, state: State::Sleep }
+        }
+        pub fn sample(mut self, raw: i32) -> Reading {
+            self.total += calibrate(raw);
+            self.state = State::Active;
+            let value = self.total;
+            Reading { value, label: text::from_int(raw) }
+        }
+        pub fn state(self) -> State { self.state }
+    }
+}
+
+mod voltage {
+    fn calibrate(raw: i32) -> i32 { raw * 2 }
+    pub fn sample(raw: i32) -> i32 { calibrate(raw) }
+}
+
+let mut t = thermometer::Device::new();
+assert(t.state() == thermometer::State::Sleep);
+let first: thermometer::Reading = t.sample(41);
+assert(t.state() == thermometer::State::Active);
+let mut last = t.sample(42);
+for i in 0..1500 {
+    last = t.sample(40 + thermometer::STEP);
+}
+assert(last.value == 3003 && last.label == "42");
+assert(first.value == 1 && first.label == "41");
+assert(voltage::sample(first.value) == 2);
+print("OK");

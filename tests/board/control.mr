@@ -1,0 +1,42 @@
+enum State { Waiting, Collecting, Done }
+
+fn samples(n: i32) -> Array {
+    let mut buffer = [0;16];
+    buffer[0] = n;
+    buffer
+}
+for i in 0..=2000 {
+    assert(samples(i)[0] == i);
+}
+
+let readings = [1,2,3,4,5];
+let mut total = 0;
+for sample in readings[1..4] {
+    total += sample;
+}
+assert(total == 9);
+fn next(state: State) -> State {
+    match state {
+        State::Waiting => State::Collecting,
+        State::Collecting => State::Done,
+        State::Done => State::Waiting,
+    }
+}
+let mut state = State::Waiting;
+for i in 0..3 {
+    state = next(state);
+}
+let value = 2 * if state == State::Waiting {
+    let factor = 4;
+    factor + 2
+} else { 0 };
+assert(value == 12);
+assert(match value { 12 => true, _ => false });
+fn parse_sample(raw: str) -> i32 {
+    try { text::parse_int(raw) } catch error { -1 }
+}
+for i in 0..600 {
+    assert(parse_sample("bad sample") == -1);
+    assert(parse_sample("12") == 12);
+}
+print("OK");

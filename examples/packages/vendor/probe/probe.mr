@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+use adc_scale;
+
+pub enum Band { Low, InRange, High }
+
+pub struct Sample {
+    pub millivolts: i32,
+    raw: i32,
+}
+
+impl Sample {
+    pub fn from_code(raw: i32, reference_mv: i32) -> Self {
+        Self { raw, millivolts: adc_scale::millivolts(raw, reference_mv) }
+    }
+
+    pub fn band(self) -> Band {
+        if self.raw == 0 { return Band::Low; }
+        if self.raw == adc_scale::MAX_CODE { return Band::High; }
+        Band::InRange
+    }
+}
+
+pub fn measure(channel: Adc, reference_mv: i32) -> Sample {
+    Sample::from_code(channel.read(), reference_mv)
+}

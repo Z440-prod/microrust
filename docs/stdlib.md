@@ -1,6 +1,6 @@
 # Standard library
 
-Use `name::function(arguments)` in a file or at the prompt. No import is needed for these **117 functions in 13 namespaces**. Run `microrust libs` to browse the catalog and `microrust libs json` for exact types. [Bundled source modules](packages.md) use `mod name;` instead. See [types and limits](language.md) before porting code.
+Use `name::function(arguments)` in a file or at the prompt. No import is needed for these **129 functions in 16 namespaces**. Run `microrust libs` to browse the catalog and `microrust libs json` for exact types. [Bundled source modules](packages.md) use `mod name;` instead. See [types and limits](language.md) before porting code.
 
 ## Make a message
 
@@ -14,7 +14,15 @@ let msg = json::add_str("{}", "packet", base64::encode(packet));
 print(json::add_i32(msg, "crc16", binascii::crc16(packet)));
 ```
 
-Expected output is `{"packet":"0Af4BwgIMAg=","crc16":19786}`. Use a mutable destination for decode or pack operations. An array of bytes is an `Array` of integers in 0–255. Each element uses one 32-bit word. Allocate arrays in top-level bindings.
+Expected output is `{"packet":"0Af4BwgIMAg=","crc16":19786}`. Use a mutable destination for decode or pack operations. An array of bytes is an `Array` of integers in 0–255. Each element uses one 32-bit word. Local and global arrays share a pool of 1,024 integers. Decode large payloads in chunks so the output fits the text pool.
+
+## Signals and networking
+
+| Namespace | Available operations | How to use it |
+| --- | --- | --- |
+| `signal` | `fir`, `low_pass`, `peak`, `crossed` | [Filter integer samples](native.md#try-the-included-signal-processor) on any target. |
+| `wifi` | `available`, `connected`, `connect`, `ip`, `disconnect` | [Check the station state](network.md#station-api) or join a network on Pico 2 W. |
+| `net` | `udp_send`, `udp_request`, `tcp_request` | [Exchange a bounded IPv4 packet](network.md#packet-api) on Pico 2 W. |
 
 ## Numbers and samples
 

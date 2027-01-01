@@ -63,9 +63,14 @@ fn open(path: &str) -> Result<Box<dyn SerialPort>> {
         .open()?;
     port.write_data_terminal_ready(true)?;
     port.clear(serialport::ClearBuffer::Input)?;
-    port.write_all(b"\x03:hello\n")?;
-    wait(&mut *port, "microRust/1", None)?;
+    handshake(&mut *port)?;
     Ok(port)
+}
+
+fn handshake(port: &mut dyn SerialPort) -> Result<()> {
+    // The first Ctrl-C aborts a pending upload. The second ends fragment discard.
+    port.write_all(b"\x03\x03:hello\n")?;
+    wait(port, "microRust/1", None)
 }
 
 fn read_count(read: io::Result<usize>) -> Result<usize> {
@@ -114,7 +119,7 @@ fn wait(port: &mut dyn SerialPort, marker: &str, project: Option<&Project>) -> R
         if b[0] == 0x1e {
             line.clear();
         }
-        if line.len() >= 8192 {
+        if line.len() >= microrust::MAX_SOURCE + 256 {
             return Err("invalid device response".into());
         }
         line.push(b[0]);
@@ -155,7 +160,9 @@ pub fn transfer(path: Option<&str>, project: &Project, save: bool) -> Result<()>
         checksum(source.as_bytes())
     )?;
     wait(&mut *port, "READY", None)?;
+    port.set_timeout(Duration::from_secs(5))?;
     port.write_all(source.as_bytes())?;
+    port.set_timeout(Duration::from_millis(40))?;
     if save {
         wait(&mut *port, "SAVED", Some(project))?;
         println!(
@@ -205,6 +212,23 @@ pub fn terminal(path: Option<&str>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn reconnect_during_an_unfinished_upload() {
+    use std::io::Read;
+    let (mut board, mut host) = serialport::TTYPort::pair().unwrap();
+    board
+        .write_all(b"\x1eERR interrupted\r\n\r\nmr> \x1emicroRust/1\r\nmr> ")
+        .unwrap();
+    handshake(&mut host).unwrap();
+    let mut request = [0; 9];
+    board.read_exact(&mut request).unwrap();
+    assert_eq!(&request, b"\x03\x03:hello\n");
+    let mut prompt = [0; 4];
+    host.read_exact(&mut prompt).unwrap();
+    assert_eq!(&prompt, b"mr> ");
 }
 
 #[test]

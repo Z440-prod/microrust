@@ -15,7 +15,7 @@ use embassy_rp::{
 };
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use microrust::{
-    Action, LED, Mode, TEMPERATURE, Value, Vm,
+    Action, LED, Mode, Network, TEMPERATURE, Value, Vm,
     peripherals::{self, MAX_TRANSFER},
 };
 
@@ -24,7 +24,7 @@ bind_interrupts!(struct I2cIrq {
 });
 
 #[cfg(feature = "pico2w")]
-type Led = Option<cyw43::Control<'static>>;
+type Led = Option<crate::network::Station>;
 #[cfg(not(feature = "pico2w"))]
 type Led = embassy_rp::gpio::Output<'static>;
 
@@ -127,7 +127,7 @@ impl Hardware {
 }
 
 impl Board<'_> {
-    pub fn stop(&mut self) {
+    pub async fn stop(&mut self) -> Result<(), &'static str> {
         if let Some((driver, config)) = &mut self.pwm {
             config.compare_a = 0;
             driver.set_config(config);
@@ -152,10 +152,15 @@ impl Board<'_> {
                 Flex::new(pin.reborrow()).set_as_input();
             }
         }
+        #[cfg(feature = "pico2w")]
+        if let Some(station) = self.led.as_mut() {
+            station.disconnect().await?;
+        }
+        Ok(())
     }
 
-    pub fn release(mut self) {
-        self.stop();
+    pub async fn release(mut self) -> Result<(), &'static str> {
+        let result = self.stop().await;
         if self.uart_baud.is_some() {
             reset(Peripherals::set_uart0);
         }
@@ -176,6 +181,7 @@ impl Board<'_> {
             pin.set_as_input();
             pin.set_pull(Pull::None);
         }
+        result
     }
 
     async fn led_write(&mut self, on: bool) -> Result<(), &'static str> {
@@ -184,7 +190,7 @@ impl Board<'_> {
         #[cfg(feature = "pico2w")]
         {
             let led = self.led.as_mut().ok_or("CYW43 LED unavailable")?;
-            with_timeout(Duration::from_millis(500), led.gpio_set(0, on))
+            with_timeout(Duration::from_millis(500), led.control.gpio_set(0, on))
                 .await
                 .map_err(|_| "CYW43 LED timed out")?;
         }
@@ -408,6 +414,17 @@ impl Board<'_> {
     pub async fn perform(&mut self, action: Action, vm: &mut Vm) -> Result<Value, &'static str> {
         match action {
             Action::Print(_) => return Err("output belongs to the console"),
+            Action::Network(op) => {
+                #[cfg(feature = "pico2w")]
+                if let Some(station) = self.led.as_mut() {
+                    return station.perform(op, vm).await;
+                }
+                return match op {
+                    Network::Available | Network::Connected => Ok(Value::Bool(false)),
+                    Network::Disconnect => Ok(Value::Unit),
+                    _ => Err("Wi-Fi requires a Pico 2 W with a working CYW43"),
+                };
+            }
             Action::Sleep(ms) => Timer::after_millis(ms as u64).await,
             Action::SleepUs(us) => Timer::after_micros(u64::from(us)).await,
             Action::ClockHz => return Ok(Value::Int(clocks::clk_sys_freq() as i32)),

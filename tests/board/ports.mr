@@ -1,0 +1,9 @@
+let samples = [-8, 0, 4, 6];
+let taps = [2, 1, 1, 0];
+let mut out = [0; 4];
+assert(signal::fir(samples, taps, 4) == 4);
+signal::low_pass(samples, out, 0.5);
+assert(out[0] == -8 && out[1] == -4 && out[2] == 0 && out[3] == 3);
+assert(signal::peak(samples, true) == 0 && signal::peak(samples, false) == 3);
+assert(signal::crossed(samples, 0, "rising"));
+print("OK");

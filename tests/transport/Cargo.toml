@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "microrust-transport-tests"
+version = "0.4.0"
+license = "Apache-2.0"
+edition = "2024"
+publish = false
+
+[[test]]
+name = "in_memory"
+path = "in_memory.rs"
+
+[dev-dependencies]
+microrust = { path = "../..", default-features = false }
+critical-section = { version = "1.2", features = ["std"] }
+embassy-net = { version = "0.9.1", default-features = false, features = ["medium-ethernet", "dhcpv4", "udp", "tcp", "proto-ipv4"] }
+embassy-net-driver-channel = "0.4"
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-16"] }
+embassy-futures = "0.1"

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+pub const MAX_CODE: i32 = 4095;
+
+fn nearest(n: i32, d: i32) -> i32 {
+    (n + d / 2) / d
+}
+
+pub fn millivolts(raw: i32, reference_mv: i32) -> i32 {
+    assert(raw >= 0 && raw <= MAX_CODE);
+    assert(reference_mv > 0 && reference_mv <= 5000);
+    nearest(raw * reference_mv, MAX_CODE + 1)
+}

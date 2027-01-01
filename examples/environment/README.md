@@ -1,6 +1,6 @@
 # BME280 and BMP280 environmental readings
 
-This project works with the released microRust 0.3.0 CLI and firmware. It is an additional [local source module](../../docs/packages.md#share-your-own-module) in the repository. The 16 drivers embedded in the 0.3.0 CLI are unchanged.
+The microRust 0.4.0 CLI includes [bme280.mr](bme280.mr). Run `microrust add bme280 DIR` to copy it into a project and write `mod bme280;` in your main file. The same source supports BMP280. See the [module guide](../../docs/packages.md).
 
 ## Try it without hardware
 

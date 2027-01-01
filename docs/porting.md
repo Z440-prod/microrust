@@ -30,7 +30,7 @@ See [MicroPython struct](https://docs.micropython.org/en/v1.29.0/library/struct.
 
 ## Choose a replacement
 
-| MicroPython on RP2 | microRust 0.3.0 | Porting detail |
+| MicroPython on RP2 | microRust 0.4.0 | Porting detail |
 | --- | --- | --- |
 | `Pin("LED", Pin.OUT)` | `Pin::led()` | The board selects the onboard LED driver. |
 | `Pin(15, Pin.IN, Pin.PULL_UP).value()` | `Pin::pull_up(15).read()` | The result is a boolean. A button connected to ground is active low. |
@@ -45,6 +45,10 @@ See [MicroPython struct](https://docs.micropython.org/en/v1.29.0/library/struct.
 | `len(buf)` and `sum(buf)` | `buf.len()` and `buf.sum()` | Integer addition is checked for overflow. |
 | `json.loads(s)["id"]` | `json::get_i32(s, "id")` | Choose the getter matching the field. This operation reads an outer key. |
 | `import driver` | `microrust add NAME` in a shell, then `mod name;` in a project | The CLI inserts a sibling source file. Bundled driver functions have a prefix. |
+| Package with private helpers | `use sensor;` and `sensor::read()` | Vendor a [versioned package](packages.md) before uploading. |
+| A class with methods | `struct` and `impl` | [Define typed fields and methods](language.md#records-methods-and-enums). There is no inheritance. |
+| Catch an I/O failure | `try { read() } catch message { -1 }` | Handle a runtime message. An interrupt always stops execution. |
+| Wireless station and sockets | `wifi` and `net` | Pico 2 W supports [DHCP and bounded IPv4 requests](network.md). Check the protocol and confidentiality limits. |
 | Copy `main.py` to the device | `microrust send main.mr` for one run or `microrust save main.mr` for startup | Saving replaces the boot program. Keep the source on your computer. |
 
 See the [RP2 reference](https://docs.micropython.org/en/v1.29.0/rp2/quickref.html), [MicroPython I²C API](https://docs.micropython.org/en/v1.29.0/library/machine.I2C.html), [clock arithmetic](https://docs.micropython.org/en/v1.29.0/library/time.html), [microRust peripherals](peripherals.md) and [bus settings](buses.md). Check wiring, pull-ups, pin reservations and logic levels before using a new target.
@@ -110,5 +114,5 @@ Run `microrust check station/main.mr` first. After connecting the two devices to
 ## Limits to plan for
 
 - Integer division truncates toward zero. For negative operands, Python floor division can give a different result. Signed overflow raises an error. Add explicit range checks and use `bits::signed` to interpret sensor bitfields.
-- Use fixed integer arrays for buffers. A read-only binding can share the original storage. Use `array::copy` for an independent copy. Wildcard imports, classes, comprehensions, dictionaries and Python exceptions have no direct equivalents.
-- `microrust libs` shows the actual catalog. The current firmware has no general filesystem, wireless scripting, interrupt callback API or `asyncio` runtime. Projects depending on them require a different design or future runtime support.
+- Use fixed integer arrays for buffers. A read-only binding can share the original storage. Use `array::copy` for an independent copy. Port comprehensions to loops. There are no wildcard imports, general dictionaries or Python exception classes.
+- `microrust libs` shows the actual catalog. The current firmware has no general filesystem, Bluetooth scripting, interrupt callback API or `asyncio` runtime. Projects depending on them require a different design or future runtime support.

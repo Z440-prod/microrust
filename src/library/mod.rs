@@ -3,6 +3,8 @@ use super::{Action, Error, Kind, Value, Vm};
 use Value::{Bool, Float, Int, Unit};
 mod codec;
 mod json;
+#[macro_use]
+mod sdk;
 mod text;
 
 type Result<T> = core::result::Result<T, &'static str>;
@@ -33,25 +35,50 @@ macro_rules! kind {
     (Array) => {
         Kind::Array
     };
+    (ArrayMut) => {
+        Kind::Array
+    };
     (unit) => {
         Kind::Unit
     };
 }
 
+macro_rules! signature {
+    ($op:ident, $module:ident, $name:ident, ($($arg:ident),*), $ret:ident) => {
+        Signature {
+            module: stringify!($module), name: stringify!($name),
+            args: &[$(kind!($arg)),*], result: kind!($ret), op: Native::$op,
+            #[cfg(feature = "host")]
+            display: concat!(stringify!(($($arg),*)), " -> ", stringify!($ret)),
+        }
+    };
+}
+
 macro_rules! catalog {
-    ($($op:ident = $module:ident :: $name:ident ($($arg:ident),*) -> $ret:ident;)*) => {
+    (
+        $($op:ident = $module:ident :: $name:ident ($($arg:ident),*) -> $ret:ident;)*
+        @ports
+        $($port:ident = $ns:ident :: $func:ident ($($id:ident: $ty:ident),*) -> $out:ident => $binding:path;)+
+    ) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u8)]
-        pub(crate) enum Native { $($op),* }
+        pub(crate) enum Native { $($op,)* $($port),* }
 
         static FUNCTIONS: &[Signature] = &[
-            $(Signature {
-                module: stringify!($module), name: stringify!($name),
-                args: &[$(kind!($arg)),*], result: kind!($ret), op: Native::$op,
-                #[cfg(feature = "host")]
-                display: concat!(stringify!(($($arg),*)), " -> ", stringify!($ret)),
-            }),*
+            $(signature!($op, $module, $name, ($($arg),*), $ret),)*
+            $(signature!($port, $ns, $func, ($($ty),*), $out)),*
         ];
+
+        // Keep the main dispatch exhaustive when a core opcode is added.
+        macro_rules! ports {
+            () => { $(Native::$port)|* };
+            ($vm:ident, $call:ident, $args:ident) => {
+                match $call {
+                    $(Native::$port => invoke!($vm, $args, $binding, ($($id:$ty),*) -> $out),)*
+                    _ => unreachable!(),
+                }
+            }
+        }
     };
 }
 
@@ -95,6 +122,14 @@ catalog! {
     SleepMs = time::sleep_ms(i32) -> unit;
     SleepUs = time::sleep_us(i32) -> unit;
     ClockHz = machine::freq() -> i32;
+    WifiAvailable = wifi::available() -> bool;
+    WifiConnected = wifi::connected() -> bool;
+    WifiConnect = wifi::connect(str, str) -> unit;
+    WifiDisconnect = wifi::disconnect() -> unit;
+    WifiIp = wifi::ip(Array) -> unit;
+    UdpSend = net::udp_send(Array, i32, Array) -> i32;
+    UdpRequest = net::udp_request(Array, i32, Array, Array) -> i32;
+    TcpRequest = net::tcp_request(Array, i32, Array, Array) -> i32;
     AdcUv = machine::adc_uv(i32, i32) -> i32;
     TempC = machine::temp_c(i32) -> f32;
     Seed = random::seed(i32) -> unit;
@@ -173,6 +208,12 @@ catalog! {
     AddStr = json::add_str(str, str, str) -> str;
     JsonArray = json::array(Array) -> str;
     JsonParse = json::parse_array(str, Array) -> i32;
+
+    @ports
+    Fir = signal::fir(samples: Array, taps: Array, divisor: i32) -> i32 => microrust_signal::fir;
+    LowPass = signal::low_pass(samples: Array, out: ArrayMut, alpha: f32) -> unit => microrust_signal::low_pass;
+    Peak = signal::peak(samples: Array, magnitude: bool) -> i32 => microrust_signal::peak;
+    Crossed = signal::crossed(samples: Array, threshold: i32, direction: str) -> bool => microrust_signal::crossed;
 }
 
 impl Native {
@@ -186,6 +227,10 @@ pub(crate) fn lookup(module: &str, name: &str) -> Option<Native> {
         .iter()
         .find(|f| f.module == module && f.name == name)
         .map(|f| f.op)
+}
+
+pub(crate) fn has_module(name: &str) -> bool {
+    FUNCTIONS.iter().any(|f| f.module == name)
 }
 
 #[cfg(feature = "host")]
@@ -239,9 +284,11 @@ impl Vm {
     }
 
     fn evaluate(&mut self, op: Native, args: [Value; 6]) -> Result<Output> {
+        use crate::{Network, network};
         use Native::*;
         let [a, b, c, _, _, _] = args;
         Ok(Output::Ready(match op {
+            ports!() => ports!(self, op, args),
             IsObject | JsonHas | JsonInt | JsonFloat | JsonBool | JsonStr | JsonQuote | AddInt
             | AddFloat | AddBool | AddStr | JsonArray | JsonParse => self.json(op, a, b, c)?,
             Hex | Unhex | Crc16 | Crc32 | Base64Encode | Base64Decode => self.codec(op, a, b)?,
@@ -294,6 +341,41 @@ impl Vm {
                 }));
             }
             ClockHz => return Ok(Output::Io(Action::ClockHz)),
+            WifiAvailable | WifiConnected | WifiConnect | WifiDisconnect | WifiIp | UdpSend
+            | UdpRequest | TcpRequest => {
+                let action = match op {
+                    WifiAvailable => Network::Available,
+                    WifiConnected => Network::Connected,
+                    WifiConnect => {
+                        network::credentials(self.string(a)?, self.string(b)?)?;
+                        Network::Connect(a, b)
+                    }
+                    WifiDisconnect => Network::Disconnect,
+                    WifiIp => {
+                        if self.check_buffer(a, true, false)?.len() != 4 {
+                            return Err("IPv4 address needs four bytes");
+                        }
+                        Network::Ip(a)
+                    }
+                    _ => {
+                        network::address(self, a)?;
+                        let port = network::port(b.int()?)?;
+                        self.check_buffer(c, false, true)?;
+                        if op == UdpSend {
+                            Network::UdpSend(a, port, c)
+                        } else {
+                            let out = args[3];
+                            self.check_buffer(out, true, false)?;
+                            if op == TcpRequest {
+                                Network::TcpRequest(a, port, c, out)
+                            } else {
+                                Network::UdpRequest(a, port, c, out)
+                            }
+                        }
+                    }
+                };
+                return Ok(Output::Io(Action::Network(action)));
+            }
             AdcUv | TempC => {
                 let raw = a.int()?;
                 if !(0..=4095).contains(&raw) {

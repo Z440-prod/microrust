@@ -1,0 +1,8 @@
+use probe;
+
+let low = probe::Sample::from_code(0, 3300);
+let high = probe::Sample::from_code(4095, 3300);
+assert(low.band() == probe::Band::Low);
+assert(high.band() == probe::Band::High);
+assert(low.millivolts == 0);
+assert(high.millivolts == 3299);

@@ -10,8 +10,9 @@ impl Vm {
         self.text(v).ok_or("expected valid text")
     }
 
-    /// Literal offsets stay pinned. Only the stack and globals can hold calculated strings.
+    /// Keep literal offsets pinned and move live handles together.
     pub(in crate::vm) fn compact_text(&mut self) {
+        self.compact_records();
         let p = &mut self.program;
         let mut start = p
             .code
@@ -30,6 +31,8 @@ impl Vm {
                 .iter()
                 .filter_map(|g| g.value)
                 .chain(self.stack.iter().copied())
+                .chain(self.saved.iter().copied())
+                .chain(self.fields.iter().copied())
             {
                 if let Value::Text(a, b) = v
                     && a < b
@@ -51,6 +54,8 @@ impl Vm {
                 .iter_mut()
                 .filter_map(|g| g.value.as_mut())
                 .chain(self.stack.iter_mut())
+                .chain(self.saved.iter_mut())
+                .chain(self.fields.iter_mut())
             {
                 if let Value::Text(a, b) = v {
                     if *a == *b {
@@ -65,7 +70,7 @@ impl Vm {
         }
     }
 
-    pub(super) fn store_text(&mut self, s: &str) -> Result<Value> {
+    pub(in crate::vm) fn store_text(&mut self, s: &str) -> Result<Value> {
         if s.len() > TEXT_SIZE {
             return Err(TOO_LONG);
         }

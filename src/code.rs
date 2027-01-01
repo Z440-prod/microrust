@@ -2,8 +2,8 @@ use super::{Binary, Mode, Op, Value};
 use crate::{Error, MAX_SOURCE, Position};
 use heapless::Vec;
 
-const CAPACITY: usize = 2048;
-const WIDE: usize = 384;
+pub(super) const CAPACITY: usize = 4096;
+const WIDE: usize = 768;
 
 // Byte pairs keep the literal aligned to one byte, leaving room for both enum tags.
 #[derive(Clone, Copy, Debug)]
@@ -24,18 +24,18 @@ pub(crate) enum Literal {
 
 pub(crate) struct Code {
     ops: Vec<Op<Literal>, CAPACITY>,
-    locations: [[u8; 3]; CAPACITY],
+    locations: [Position; CAPACITY],
     wide: Vec<u32, WIDE>,
 }
 
-const _: () = assert!(MAX_SOURCE < 0xfff);
-const _: () = assert!(size_of::<Code>() < 8 * CAPACITY);
+const _: () = assert!(MAX_SOURCE < u16::MAX as usize);
+const _: () = assert!(size_of::<Op<Literal>>() == 4);
 
 impl Code {
     pub const fn new() -> Self {
         Self {
             ops: Vec::new(),
-            locations: [[0; 3]; CAPACITY],
+            locations: [Position { line: 0, column: 0 }; CAPACITY],
             wide: Vec::new(),
         }
     }
@@ -48,19 +48,8 @@ impl Code {
         self.ops.get(pc).copied()
     }
 
-    fn location(at: Position) -> [u8; 3] {
-        // Every line and column, including end of input, fits in twelve bits.
-        let [line, hi_line] = at.line.to_le_bytes();
-        let [column, hi_column] = at.column.to_le_bytes();
-        [line, column, hi_line << 4 | hi_column]
-    }
-
     pub fn position(&self, pc: usize) -> Position {
-        let [line, column, high] = self.locations[pc];
-        Position {
-            line: u16::from_le_bytes([line, high >> 4]),
-            column: u16::from_le_bytes([column, high & 15]),
-        }
+        self.locations[pc]
     }
 
     pub fn push(&mut self, op: Op, at: Position) -> Result<(), Error> {
@@ -77,12 +66,25 @@ impl Code {
             Op::BinaryImmediate(b, n) => Op::BinaryImmediate(b, n),
             Op::BinarySlot(b, s) => Op::BinarySlot(b, s),
             Op::Index => Op::Index,
-            Op::SetIndex(s) => Op::SetIndex(s),
+            Op::SetIndex => Op::SetIndex,
+            Op::Slice => Op::Slice,
             Op::Array(n) => Op::Array(n),
             Op::List(n) => Op::List(n),
+            Op::Record(id) => Op::Record(id),
+            Op::Variant(id, i) => Op::Variant(id, i),
+            Op::Field(id) => Op::Field(id),
+            Op::SetField(id, keep) => Op::SetField(id, keep),
+            Op::Dup => Op::Dup,
+            Op::Unscope(n) => Op::Unscope(n),
+            Op::NoMatch => Op::NoMatch,
+            Op::Try(to) => Op::Try(to),
+            Op::EndTry => Op::EndTry,
+            Op::Repeat(to, n) => Op::Repeat(to, n),
             Op::Pop(n) => Op::Pop(n),
             Op::Jump(to) => Op::Jump(to),
             Op::Range(to) => Op::Range(to),
+            Op::Inclusive(to) => Op::Inclusive(to),
+            Op::Each(to) => Op::Each(to),
             Op::Branch { to, kind } => Op::Branch { to, kind },
             Op::CheckBool => Op::CheckBool,
             Op::Call { to, args } => Op::Call { to, args },
@@ -90,7 +92,7 @@ impl Code {
             Op::Builtin(b) => Op::Builtin(b),
             Op::Echo => Op::Echo,
         };
-        self.locations[self.len()] = Self::location(at);
+        self.locations[self.len()] = at;
         self.ops
             .push(packed)
             .map_err(|_| at.error("instruction limit reached"))
@@ -106,13 +108,13 @@ impl Code {
             Op::Load(slot) => Op::BinarySlot(op, slot),
             _ => return false,
         };
-        self.locations[pc] = Self::location(at);
+        self.locations[pc] = at;
         true
     }
 
     pub fn patch(&mut self, index: u16, end: u16) {
         match &mut self.ops[index as usize] {
-            Op::Branch { to, .. } | Op::Jump(to) => *to = end,
+            Op::Branch { to, .. } | Op::Jump(to) | Op::Try(to) => *to = end,
             _ => unreachable!(),
         }
     }
@@ -138,6 +140,7 @@ impl Code {
             Value::I2c => Literal::I2c,
             Value::Spi => Literal::Spi,
             Value::Uart => Literal::Uart,
+            Value::Record(..) | Value::Variant(..) => unreachable!(),
         })
     }
 
@@ -212,7 +215,7 @@ mod tests {
         code.push(Op::Jump(0), at).unwrap();
         code.patch(0, CAPACITY as u16);
         assert_eq!(code.position(0), at);
-        assert!(matches!(code.op(0), Some(Op::Jump(2048))));
+        assert!(matches!(code.op(0), Some(Op::Jump(n)) if n as usize == CAPACITY));
     }
 
     #[test]

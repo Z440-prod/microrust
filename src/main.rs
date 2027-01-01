@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod manifest;
 mod packages;
 mod project;
 mod serial;
@@ -22,10 +23,13 @@ const USAGE: &str = concat!(
 
   microrust                       Desktop prompt with simulated pins
   microrust init NAME             Create a starter project in a new directory
-  microrust libs [NAME]           Browse built-ins and bundled source libraries
-  microrust add NAME|FILE.mr [DIR] Install a source library in an existing directory
+  microrust init --lib NAME       Create a versioned library and starter test
+  microrust test [DIR]            Run test.mr and test_*.mr on the desktop
+  microrust libs [NAME|DIR]       Browse built-ins, bundled modules or a package API
+  microrust add NAME|FILE.mr|DIR [DEST]  Install a module or vendor a package
   microrust run FILE              Run locally
   microrust check FILE            Compile without I/O
+  microrust bundle FILE OUT.mr    Export a self-contained source file
   microrust repl [PORT]           Connect to a board
   microrust send [PORT] FILE      Run on the board without saving
   microrust save [PORT] FILE      Replace the startup script without running it
@@ -67,6 +71,11 @@ impl Desktop {
             Action::Micros => return Ok(Value::Int(self.start.elapsed().as_micros() as i32)),
             Action::Millis => return Ok(Value::Int(self.start.elapsed().as_millis() as i32)),
             Action::ClockHz => return Err("system clock requires a Pico".into()),
+            Action::Network(microrust::Network::Available | microrust::Network::Connected) => {
+                return Ok(Value::Bool(false));
+            }
+            Action::Network(microrust::Network::Disconnect) => return Ok(Value::Unit),
+            Action::Network(_) => return Err("network operations require a Pico 2 W".into()),
             Action::Sleep(_) | Action::SleepUs(_) => {
                 let mut left = match action {
                     Action::Sleep(ms) => u64::from(ms) * 1000,
@@ -191,9 +200,11 @@ impl Desktop {
             reply = match vm.run(reply).map_err(|e| report(e.at, e.message))? {
                 Event::Done => return Ok(()),
                 Event::Yield => Value::Unit,
-                Event::Io(action) => self
-                    .perform(vm, action)
-                    .map_err(|msg| report(vm.position(), &msg.to_string()))?,
+                Event::Io(action) => match self.perform(vm, action) {
+                    Ok(value) => value,
+                    Err(msg) if vm.io_error(&msg.to_string()) => Value::Unit,
+                    Err(msg) => return Err(report(vm.position(), &msg.to_string()).into()),
+                },
             };
         }
     }
@@ -255,6 +266,23 @@ impl Desktop {
     }
 }
 
+fn test(dir: &str, vm: &mut Vm) -> Result<()> {
+    let paths = packages::tests(Path::new(dir))?;
+    if paths.is_empty() {
+        return Err(format!("{dir}: no test.mr or test_*.mr files found").into());
+    }
+    for path in &paths {
+        let project = Project::load(path)?;
+        project.check_test()?;
+        vm.clear();
+        project.compile(vm)?;
+        Desktop::new().execute(vm, Some(&project))?;
+        println!("{}: OK", path.display());
+    }
+    println!("Passed {} test file(s).", paths.len());
+    Ok(())
+}
+
 fn cli() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let mut vm = Vm::new();
@@ -269,11 +297,19 @@ fn cli() -> Result<()> {
             println!("microRust {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        [cmd, name] if cmd == "init" => project::init(name),
-        [cmd] if cmd == "libs" => packages::list(None),
-        [cmd, name] if cmd == "libs" => packages::list(Some(name)),
-        [cmd, name] if cmd == "add" => packages::add(name, "."),
-        [cmd, name, dir] if cmd == "add" => packages::add(name, dir),
+        [cmd, name] if cmd == "init" && !name.starts_with('-') => project::init(name),
+        [cmd, flag, name] if cmd == "init" && flag == "--lib" => packages::init(name, &mut vm),
+        [cmd] if cmd == "test" => test(".", &mut vm),
+        [cmd, dir] if cmd == "test" => test(dir, &mut vm),
+        [cmd, file, out] if cmd == "bundle" => {
+            let project = Project::load(file)?;
+            project.compile(&mut vm)?;
+            packages::bundle(project.source, out)
+        }
+        [cmd] if cmd == "libs" => packages::list(None, &mut vm),
+        [cmd, name] if cmd == "libs" => packages::list(Some(name), &mut vm),
+        [cmd, name] if cmd == "add" => packages::add(name, ".", &mut vm),
+        [cmd, name, dir] if cmd == "add" => packages::add(name, dir, &mut vm),
         [cmd] if cmd == "repl" => serial::terminal(None),
         [cmd, port] if cmd == "repl" => serial::terminal(Some(port)),
         [cmd, rest @ ..] if matches!(cmd.as_str(), "run" | "check" | "send" | "save") => {
@@ -283,8 +319,7 @@ fn cli() -> Result<()> {
                 _ => return Err(USAGE.into()),
             };
             let project = Project::load(file)?;
-            vm.compile(&project.source)
-                .map_err(|e| project.explain(e.at, e.message))?;
+            project.compile(&mut vm)?;
             match cmd.as_str() {
                 "run" => Desktop::new().execute(&mut vm, Some(&project)),
                 "check" => {

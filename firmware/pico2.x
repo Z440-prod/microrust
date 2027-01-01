@@ -1,6 +1,6 @@
-/* Cap firmware below every supported board’s startup sectors. */
+/* Leave room for both versions of startup storage on either RP2350 board. */
 MEMORY {
-    FLASH : ORIGIN = 0x10000000, LENGTH = 632K
+    FLASH : ORIGIN = 0x10000000, LENGTH = 984K
     RAM : ORIGIN = 0x20000000, LENGTH = 520K
 }
 SECTIONS {

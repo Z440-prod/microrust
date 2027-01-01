@@ -1,0 +1,5 @@
+use probe;
+
+let sample = probe::Sample::from_code(2048, 3300);
+assert(sample.millivolts == 1650);
+assert(sample.band() == probe::Band::InRange);

@@ -7,10 +7,16 @@ use crate::{
 };
 use heapless::Vec;
 
+#[path = "declarations.rs"]
+mod declarations;
+#[path = "patterns.rs"]
+mod patterns;
+
 struct Local<'s> {
     name: &'s str,
     mutable: bool,
     kind: Kind,
+    slot: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -18,6 +24,7 @@ struct Loop {
     exit: u16,
     next: u16,
     locals: usize,
+    handlers: u8,
 }
 
 struct Compiler<'p, 's> {
@@ -25,17 +32,22 @@ struct Compiler<'p, 's> {
     lexer: Lexer<'s>,
     token: Token<'s>,
     locals: Vec<Local<'s>, 64>,
+    temps: usize,
+    handlers: u8,
     depth: u8,
     in_function: bool,
     saw_return: bool,
     words: usize,
+    fixed_words: usize,
     current_loop: Option<Loop>,
+    module: u8,
+    owner: Option<u8>,
 }
 
 pub fn compile(program: &mut Program, source: &str, words: usize) -> Result<(), Error> {
     let mut lexer = Lexer::new(source);
     if source.len() > MAX_SOURCE {
-        return Err(Position { line: 1, column: 1 }.error("source exceeds 3840 bytes"));
+        return Err(Position { line: 1, column: 1 }.error(crate::SOURCE_TOO_LARGE));
     }
     // Keep USB control bytes out of both source uploads and printed strings.
     if let Some(i) = source
@@ -50,14 +62,19 @@ pub fn compile(program: &mut Program, source: &str, words: usize) -> Result<(), 
         lexer,
         token,
         locals: Vec::new(),
+        temps: 0,
+        handlers: 0,
         depth: 0,
         in_function: false,
         saw_return: false,
         words,
+        fixed_words: 0,
         current_loop: None,
+        module: 0,
+        owner: None,
     };
     while !compiler.token.text.is_empty() {
-        compiler.statement()?;
+        compiler.statement(false)?;
     }
     Ok(())
 }
@@ -71,6 +88,15 @@ fn identifier(s: &str) -> bool {
             "let"
                 | "const"
                 | "mod"
+                | "use"
+                | "pub"
+                | "struct"
+                | "enum"
+                | "impl"
+                | "match"
+                | "try"
+                | "catch"
+                | "Self"
                 | "mut"
                 | "while"
                 | "loop"
@@ -106,6 +132,12 @@ fn integer(s: &str) -> Option<i32> {
         );
     }
     value
+}
+
+fn float_literal(s: &str) -> bool {
+    s.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && !s.starts_with("0x")
+        && s.contains(['.', 'e', 'E'])
 }
 
 fn operator(s: &str) -> Option<(u8, Binary)> {
@@ -210,36 +242,35 @@ impl<'s> Compiler<'_, 's> {
     }
 
     fn local(&mut self, name: &'s str, mutable: bool, kind: Kind) -> Result<(), Error> {
+        let slot = (self.locals.len() + self.temps)
+            .try_into()
+            .map_err(|_| self.token.pos.error("value stack exhausted"))?;
         self.locals
             .push(Local {
                 name,
                 mutable,
                 kind,
+                slot,
             })
             .map_err(|_| self.token.pos.error("too many local variables"))
     }
 
     fn resolve(&self, name: &str, pos: Position, write: bool) -> Result<Slot, Error> {
-        let (slot, mutable) = if let Some((i, var)) = self
-            .locals
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, var)| var.name == name)
-        {
-            (Slot::Local(i as u8), var.mutable)
-        } else if let Some((i, var)) = self
-            .program
-            .globals
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, var)| var.name == name)
-        {
-            (Slot::Global(i as u8), var.mutable)
-        } else {
-            return Err(pos.error("unknown variable"));
-        };
+        let (slot, mutable) =
+            if let Some(var) = self.locals.iter().rev().find(|var| var.name == name) {
+                (Slot::Local(var.slot), var.mutable)
+            } else if let Some((i, var)) = self
+                .program
+                .globals
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, var)| var.module == self.module && self.program.name(var.name) == name)
+            {
+                (Slot::Global(i as u8), var.mutable)
+            } else {
+                return Err(pos.error("unknown variable"));
+            };
         if write && !mutable {
             return Err(pos.error("immutable binding; declare it with let mut"));
         }
@@ -256,7 +287,7 @@ impl<'s> Compiler<'_, 's> {
 
     fn kind(&self, slot: Slot) -> Kind {
         match slot {
-            Slot::Local(i) => self.locals[i as usize].kind,
+            Slot::Local(i) => self.locals.iter().find(|var| var.slot == i).unwrap().kind,
             Slot::Global(i) => self.program.globals[i as usize].kind,
         }
     }
@@ -265,8 +296,7 @@ impl<'s> Compiler<'_, 's> {
         if !self.take(marker)? {
             return Ok(Kind::Any);
         }
-        let token = self.advance()?;
-        Kind::parse(token.text, token.pos)
+        self.type_name()
     }
 
     fn check(&mut self, actual: Kind, expected: Kind, at: Position) -> Result<Kind, Error> {
@@ -299,30 +329,77 @@ impl<'s> Compiler<'_, 's> {
         None
     }
 
-    fn array(&mut self, pos: Position) -> Result<Kind, Error> {
-        if self.depth != 0 {
-            return Err(pos.error("declare array storage at top level"));
+    fn const_expr(&mut self, min: u8) -> Result<i32, Error> {
+        self.enter()?;
+        let at = self.token.pos;
+        let mut n = if self.take("(")? {
+            let value = self.const_expr(1)?;
+            self.expect(")", "expected ')' after constant")?;
+            value
+        } else if self.take("-")? {
+            if self.take("2147483648")? {
+                i32::MIN
+            } else {
+                self.const_expr(10)?
+                    .checked_neg()
+                    .ok_or_else(|| at.error("integer overflow"))?
+            }
+        } else if self.take("!")? {
+            !self.const_expr(10)?
+        } else if let Some(module) = self.module_id(self.token.text)
+            && self.lexer.clone().next_token()?.text == "::"
+        {
+            self.advance()?;
+            self.advance()?;
+            let name = self.name()?;
+            self.program
+                .globals
+                .iter()
+                .find(|g| {
+                    g.module == module
+                        && self.program.name(g.name) == name
+                        && (g.public || self.module == module)
+                })
+                .and_then(|g| g.constant)
+                .ok_or_else(|| at.error("expected a visible integer constant"))?
+        } else {
+            let value = self
+                .const_int()
+                .ok_or_else(|| at.error("expected an integer constant"))?;
+            self.advance()?;
+            value
+        };
+        while let Some((prec, op)) = operator(self.token.text) {
+            if prec < min {
+                break;
+            }
+            let at = self.advance()?.pos;
+            n = op
+                .integer(n, self.const_expr(prec + 1)?)
+                .map_err(|s| at.error(s))?;
         }
-        self.expect("[", "expected '['")?;
+        self.depth -= 1;
+        Ok(n)
+    }
+
+    fn array(&mut self, pos: Position) -> Result<Kind, Error> {
         let mut count = 1usize;
         let kind = self.expr(1)?;
         self.check(kind, Kind::Int, pos)?;
         let op = if self.take(";")? {
-            count = self
-                .const_int()
-                .and_then(|n| usize::try_from(n).ok())
+            count = usize::try_from(self.const_expr(1)?)
+                .ok()
                 .filter(|&n| n > 0)
                 .ok_or_else(|| {
                     self.token
                         .pos
                         .error("expected a positive constant array length")
                 })?;
-            self.advance()?;
             Op::Array(count as u16)
         } else {
             while self.take(",")? && self.token.text != "]" {
                 let at = self.token.pos;
-                let kind = self.expr(1)?;
+                let kind = self.nested(1, count)?;
                 self.check(kind, Kind::Int, at)?;
                 count += 1;
             }
@@ -332,29 +409,46 @@ impl<'s> Compiler<'_, 's> {
             )
         };
         self.expect("]", "expected ']' after array")?;
-        self.words += count;
-        if self.words > crate::ARRAY_WORDS {
-            return Err(pos.error("array storage exhausted; use at most 512 integers"));
+        if count > crate::ARRAY_WORDS || self.depth == 1 && self.words + count > crate::ARRAY_WORDS
+        {
+            return Err(pos.error("array storage exhausted; use at most 1024 integers"));
         }
         self.emit(op, pos)?;
         Ok(Kind::Array)
     }
 
-    fn block(&mut self) -> Result<(), Error> {
+    fn block(&mut self, value: bool) -> Result<Option<Kind>, Error> {
         self.expect("{", "expected '{'")?;
+        self.block_contents(value, None)
+    }
+
+    fn block_contents(&mut self, value: bool, repeat: Option<Loop>) -> Result<Option<Kind>, Error> {
         self.enter()?;
         let base = self.locals.len();
+        let mut tail = None;
         while self.token.text != "}" {
             if self.token.text.is_empty() {
                 return Err(self.token.pos.error("expected '}'"));
             }
-            self.statement()?;
+            tail = self.statement(value)?;
         }
-        self.discard(base)?;
+        if let Some(info) = repeat {
+            let count = self.locals.len() + self.temps - info.locals;
+            self.emit(Op::Repeat(info.next, count as u8), self.token.pos)?;
+        } else if tail.is_some() {
+            if self.locals.len() != base && !(self.in_function && self.depth == 1) {
+                self.emit(
+                    Op::Unscope((self.locals.len() - base) as u8),
+                    self.token.pos,
+                )?;
+            }
+        } else {
+            self.discard(base)?;
+        }
         self.locals.truncate(base);
         self.depth -= 1;
         self.advance()?;
-        Ok(())
+        Ok(tail)
     }
 
     fn terminator(&mut self) -> Result<(), Error> {
@@ -364,13 +458,39 @@ impl<'s> Compiler<'_, 's> {
         self.expect(";", "expected ';' between statements")
     }
 
-    fn statement(&mut self) -> Result<(), Error> {
+    fn statement(&mut self, value: bool) -> Result<Option<Kind>, Error> {
         let Token { text, pos } = self.token;
         match text {
             ";" => {
                 self.advance()?;
             }
-            "{" => self.block()?,
+            "{" | "if" => {
+                let keep = value || self.depth == 0;
+                let result = if text == "{" {
+                    self.block(keep)?
+                } else {
+                    self.advance()?;
+                    self.conditional(keep, false)?
+                };
+                if result.is_some() {
+                    if self.token.text == "}" {
+                        return Ok(result);
+                    }
+                    self.emit(
+                        if self.token.text.is_empty() && self.depth == 0 {
+                            Op::Echo
+                        } else {
+                            Op::Pop(1)
+                        },
+                        pos,
+                    )?;
+                }
+            }
+            "mod" => self.module_block(pos)?,
+            "struct" if self.lexer.clone().next_token()?.text != "::" => self.data_type(false)?,
+            "enum" => self.data_type(false)?,
+            "impl" => self.implementation()?,
+            "pub" => return Err(pos.error("pub requires a module")),
             "let" | "const" => {
                 self.advance()?;
                 let is_const = text == "const";
@@ -382,21 +502,41 @@ impl<'s> Compiler<'_, 's> {
                 let expected = self.annotation(":")?;
                 self.expect("=", "expected '=' after binding")?;
                 let mut constant = None;
-                let actual = if is_const {
-                    let n = self
-                        .const_int()
-                        .ok_or_else(|| self.token.pos.error("expected an integer constant"))?;
-                    self.advance()?;
+                let literal = self.token.text;
+                let actual = if is_const
+                    && (literal.starts_with('"')
+                        || matches!(literal, "true" | "false")
+                        || float_literal(literal)
+                        || (literal == "-" && float_literal(self.lexer.clone().next_token()?.text)))
+                {
+                    let start = self.pc();
+                    let kind = self.expr(10)?;
+                    if self.pc() != start + 1 + u16::from(literal == "-") {
+                        return Err(pos.error("expected a constant literal"));
+                    }
+                    kind
+                } else if is_const {
+                    let n = self.const_expr(1)?;
                     self.emit(Op::Const(Value::Int(n)), pos)?;
                     constant = Some(n);
                     Kind::Int
-                } else if self.token.text == "[" {
-                    self.array(pos)?
                 } else {
                     self.expr(1)?
                 };
                 let kind = self.check(actual, expected, pos)?;
-                if !mutable && matches!(kind, Kind::Array | Kind::Any) {
+                // Only a direct global initializer guarantees the whole buffer stays live.
+                if self.depth == 0 && literal == "[" && kind == Kind::Array {
+                    let n = match self.program.code.op(self.program.code.len() - 1) {
+                        Some(Op::Array(n)) => usize::from(n),
+                        Some(Op::List(n)) => usize::from(n),
+                        _ => 0,
+                    };
+                    self.words += n;
+                    if !mutable {
+                        self.fixed_words += n;
+                    }
+                }
+                if !mutable && matches!(kind, Kind::Array | Kind::Any | Kind::Custom(_)) {
                     self.emit(Op::Builtin(Builtin::ReadOnly), pos)?;
                 }
                 self.terminator()?;
@@ -405,7 +545,9 @@ impl<'s> Compiler<'_, 's> {
                     self.program
                         .globals
                         .push(Global {
-                            name: Name::try_from(name).unwrap(),
+                            name: Name::store(&mut self.program.names, name, pos)?,
+                            module: self.module,
+                            public: false,
                             mutable,
                             value: None,
                             kind,
@@ -417,16 +559,27 @@ impl<'s> Compiler<'_, 's> {
                     self.local(name, mutable, kind)?;
                 }
             }
-            "if" => self.conditional()?,
             "while" | "loop" | "for" => self.loop_statement()?,
-            "fn" => self.function()?,
+            "fn" => self.function(false)?,
             "break" | "continue" => {
                 self.advance()?;
                 let info = self
                     .current_loop
                     .ok_or_else(|| pos.error("expected a surrounding loop"))?;
                 self.terminator()?;
-                self.discard(info.locals)?;
+                let n = self.locals.len() + self.temps - info.locals;
+                for _ in info.handlers..self.handlers {
+                    self.emit(Op::EndTry, pos)?;
+                }
+                if n != 0 {
+                    self.emit(
+                        Op::Pop(
+                            n.try_into()
+                                .map_err(|_| pos.error("value stack exhausted"))?,
+                        ),
+                        pos,
+                    )?;
+                }
                 self.emit(
                     Op::Jump(if text == "break" {
                         info.exit
@@ -453,27 +606,35 @@ impl<'s> Compiler<'_, 's> {
             }
             _ => {
                 if identifier(text) && self.assignment_ahead()? {
-                    return self.assignment();
+                    self.assignment()?;
+                    return Ok(None);
                 }
                 let kind = self.expr(1)?;
                 let op = if self.token.text.is_empty() && self.depth == 0 {
                     Op::Echo
-                } else if self.token.text == "}" && self.in_function && self.depth == 1 {
-                    self.check_result(kind, pos)?;
-                    Op::Return
+                } else if self.token.text == "}" && value {
+                    return Ok(Some(kind));
                 } else {
-                    self.terminator()?;
+                    if !matches!(text, "match" | "try") {
+                        self.terminator()?;
+                    }
                     Op::Pop(1)
                 };
                 self.emit(op, pos)?;
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn assignment_ahead(&self) -> Result<bool, Error> {
         let mut lex = self.lexer.clone();
         let mut next = lex.next_token()?.text;
+        while next == "." {
+            if !identifier(lex.next_token()?.text) {
+                return Ok(false);
+            }
+            next = lex.next_token()?.text;
+        }
         if next == "[" {
             let mut depth = 1;
             while depth != 0 {
@@ -486,27 +647,51 @@ impl<'s> Compiler<'_, 's> {
             }
             next = lex.next_token()?.text;
         }
-        Ok(matches!(next, "=" | "+=" | "-=" | "*=" | "/=" | "%="))
+        Ok(matches!(
+            next,
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+        ))
     }
 
     fn assignment(&mut self) -> Result<(), Error> {
         let Token { text, pos } = self.advance()?;
         let slot = self.resolve(text, pos, true)?;
+        let mut member = None;
+        let mut ty = self.kind(slot);
+        if matches!(self.token.text, "." | "[") {
+            self.emit(Op::Load(slot), pos)?;
+            while self.take(".")? {
+                let at = self.token.pos;
+                let name = self.name()?;
+                let (index, kind) = self.field(ty, name, at)?;
+                ty = kind;
+                if matches!(self.token.text, "." | "[") {
+                    self.emit(Op::Field(index), at)?;
+                } else {
+                    member = Some(index);
+                }
+            }
+        }
         let indexed = self.take("[")?;
         let expected = if indexed {
-            self.kind(slot).require(Kind::Array, pos)?;
-            let index = self.expr(1)?;
+            ty.require(Kind::Array, pos)?;
+            let index = self.nested(1, 1)?;
             self.check(index, Kind::Int, pos)?;
             self.expect("]", "expected ']' after array index")?;
             Kind::Int
         } else {
-            self.kind(slot)
+            ty
         };
         let assign = self.advance()?.text;
-        if assign != "=" {
+        if let Some(index) = member
+            && assign != "="
+        {
+            self.emit(Op::Dup, pos)?;
+            self.emit(Op::Field(index), pos)?;
+        } else if assign != "=" {
             self.emit(
                 if indexed {
-                    Op::Builtin(Builtin::At(slot))
+                    Op::Builtin(Builtin::At)
                 } else {
                     Op::Load(slot)
                 },
@@ -514,9 +699,11 @@ impl<'s> Compiler<'_, 's> {
             )?;
         }
         let start = self.pc();
-        let mut rhs = self.expr(1)?;
+        let pending =
+            2 * usize::from(indexed) + usize::from(member.is_some()) + usize::from(assign != "=");
+        let mut rhs = self.nested(1, pending)?;
         if assign != "=" {
-            let op = operator(&assign[..1]).unwrap().1;
+            let op = operator(&assign[..assign.len() - 1]).unwrap().1;
             rhs = expected.binary(op, rhs, pos)?;
             if !self.program.code.fuse_binary(start, op, pos) {
                 self.emit(Op::Binary(op), pos)?;
@@ -524,9 +711,15 @@ impl<'s> Compiler<'_, 's> {
         }
         self.check(rhs, expected, pos)?;
         self.terminator()?;
+        if !indexed && matches!(expected, Kind::Array | Kind::Any | Kind::Custom(_)) {
+            // Reassignment can release a backing array. The VM checks actual live words.
+            self.words = self.fixed_words;
+        }
         self.emit(
-            if indexed {
-                Op::SetIndex(slot)
+            if let Some(index) = member {
+                Op::SetField(index, false)
+            } else if indexed {
+                Op::SetIndex
             } else {
                 Op::Store(slot)
             },
@@ -541,45 +734,80 @@ impl<'s> Compiler<'_, 's> {
             .map_err(|_| pos.error("condition must be true or false"))
     }
 
-    fn conditional(&mut self) -> Result<(), Error> {
-        self.advance()?;
+    fn conditional(&mut self, value: bool, required: bool) -> Result<Option<Kind>, Error> {
         self.condition()?;
         let skip = self.jump(Op::Branch {
             to: 0,
             kind: BranchKind::IfFalse,
         })?;
-        self.block()?;
+        let left = self.block(value)?;
         if self.take("else")? {
+            if value && left.is_none() {
+                self.emit(Op::Const(Value::Unit), self.token.pos)?;
+            }
             let end = self.jump(Op::Jump(0))?;
             self.patch(skip);
-            if self.token.text == "if" {
+            let right = if self.take("if")? {
                 self.enter()?;
-                self.conditional()?;
+                let kind = self.conditional(value, required)?;
                 self.depth -= 1;
+                kind
             } else {
-                self.block()?;
+                self.block(value)?
+            };
+            if value && right.is_none() {
+                self.emit(Op::Const(Value::Unit), self.token.pos)?;
             }
             self.patch(end);
+            if value {
+                return Ok(Some(match (left, right) {
+                    (Some(a), Some(b)) if a == b => a,
+                    (Some(a), Some(b)) if required || self.token.text == "}" => {
+                        a.require(b, self.token.pos)?;
+                        Kind::Any
+                    }
+                    _ => Kind::Any,
+                }));
+            }
         } else {
+            if required {
+                return Err(self
+                    .token
+                    .pos
+                    .error("if expression requires an else branch"));
+            }
+            if left.is_some() {
+                self.emit(Op::Pop(1), self.token.pos)?;
+            }
             self.patch(skip);
         }
-        Ok(())
+        Ok(None)
     }
 
     fn loop_statement(&mut self) -> Result<(), Error> {
         let Token { text, pos } = self.advance()?;
         let base = self.locals.len();
+        let mut advance: fn(u16) -> Op = Op::Range;
         let range = if text == "for" {
             let name = self.name()?;
             self.expect("in", "expected 'in' after loop variable")?;
-            self.expr(1)?
-                .require(Kind::Int, pos)
-                .map_err(|_| pos.error("range requires integer bounds"))?;
-            self.expect("..", "expected a half-open range such as 0..10")?;
-            self.expr(1)?
-                .require(Kind::Int, pos)
-                .map_err(|_| pos.error("range requires integer bounds"))?;
-            self.local("", false, Kind::Int)?;
+            let first = self.expr(1)?;
+            if self.take("..")? {
+                if self.take("=")? {
+                    advance = Op::Inclusive;
+                }
+                first
+                    .require(Kind::Int, pos)
+                    .map_err(|_| pos.error("range requires integer bounds"))?;
+                self.nested(1, 1)?
+                    .require(Kind::Int, pos)
+                    .map_err(|_| pos.error("range requires integer bounds"))?;
+            } else {
+                self.check(first, Kind::Array, pos)?;
+                self.emit(Op::Const(Value::Int(0)), pos)?;
+                advance = Op::Each;
+            }
+            self.local("", false, first)?;
             self.local("", false, Kind::Int)?;
             Some(name)
         } else {
@@ -593,10 +821,11 @@ impl<'s> Compiler<'_, 's> {
         let outer = self.current_loop.replace(Loop {
             exit,
             next,
-            locals: self.locals.len(),
+            locals: self.locals.len() + self.temps,
+            handlers: self.handlers,
         });
         if let Some(name) = range {
-            self.emit(Op::Range(exit), pos)?;
+            self.emit(advance(exit), pos)?;
             self.local(name, false, Kind::Int)?;
         } else if text == "while" {
             self.condition()?;
@@ -608,30 +837,70 @@ impl<'s> Compiler<'_, 's> {
                 pos,
             )?;
         }
-        self.block()?;
+        self.expect("{", "expected '{'")?;
+        self.block_contents(false, self.current_loop)?;
         if range.is_some() {
             self.locals.pop();
-            self.emit(Op::Pop(1), pos)?;
         }
         self.current_loop = outer;
-        self.emit(Op::Jump(next), pos)?;
         self.patch(exit);
         self.discard(base)?;
         self.locals.truncate(base);
         Ok(())
     }
 
-    fn function(&mut self) -> Result<(), Error> {
+    fn attempt(&mut self, pos: Position) -> Result<Kind, Error> {
+        let handler = self.jump(Op::Try(0))?;
+        self.handlers += 1;
+        let normal = self.block(true)?;
+        self.handlers -= 1;
+        if normal.is_none() {
+            self.emit(Op::Const(Value::Unit), pos)?;
+        }
+        self.emit(Op::EndTry, pos)?;
+        let end = self.jump(Op::Jump(0))?;
+        self.patch(handler);
+        self.expect("catch", "expected 'catch error' after try block")?;
+        let name = self.name()?;
+        self.local(name, false, Kind::Text)?;
+        let fallback = self.block(true)?;
+        if fallback.is_none() {
+            self.emit(Op::Const(Value::Unit), pos)?;
+        }
+        self.emit(Op::Unscope(1), pos)?;
+        self.locals.pop();
+        self.patch(end);
+        Ok(match (normal, fallback) {
+            (Some(a), Some(b)) if a == b => a,
+            (Some(a), Some(b)) => {
+                a.require(b, pos)?;
+                Kind::Any
+            }
+            _ => Kind::Any,
+        })
+    }
+
+    fn function(&mut self, public: bool) -> Result<(), Error> {
         let pos = self.advance()?.pos;
         if self.depth != 0 {
             return Err(pos.error("functions must be at top level"));
         }
         let name = self.name()?;
-        if builtin(name).is_some() {
+        if self.owner.is_none() && builtin(name).is_some() {
             return Err(pos.error("built-in name is reserved"));
+        }
+        if (self.module != 0 || self.owner.is_some())
+            && self.program.functions.iter().any(|f| {
+                f.module == self.module
+                    && f.owner == self.owner
+                    && self.program.name(f.name) == name
+            })
+        {
+            return Err(pos.error("duplicate function in this namespace"));
         }
         self.expect("(", "expected '('")?;
         let params = self.program.params.len() as u16;
+        let mut receiver = false;
         if !self.take(")")? {
             loop {
                 let mutable = self.take("mut")?;
@@ -639,24 +908,43 @@ impl<'s> Compiler<'_, 's> {
                 if self.locals.iter().any(|arg| arg.name == param) {
                     return Err(pos.error("duplicate parameter"));
                 }
-                let kind = self.annotation(":")?;
+                let kind = if param == "self"
+                    && let Some(owner) = self.owner
+                {
+                    if !self.locals.is_empty() {
+                        return Err(pos.error("self must be the first parameter"));
+                    }
+                    receiver = true;
+                    Kind::Custom(owner)
+                } else {
+                    self.annotation(":")?
+                };
+                self.check_export(kind, public, pos)?;
                 self.local(param, mutable, kind)?;
                 self.program
                     .params
-                    .push(kind)
+                    .push((kind, mutable))
                     .map_err(|_| pos.error("function parameter storage exhausted"))?;
                 if self.take(")")? {
                     break;
                 }
                 self.expect(",", "expected ',' or ')'")?;
+                if self.take(")")? {
+                    break;
+                }
             }
         }
         let result = self.annotation("->")?;
+        self.check_export(result, public, pos)?;
         let skip = self.jump(Op::Jump(0))?;
         self.program
             .functions
             .push(Function {
-                name: Name::try_from(name).unwrap(),
+                name: Name::store(&mut self.program.names, name, pos)?,
+                module: self.module,
+                owner: self.owner,
+                public,
+                receiver,
                 entry: self.pc(),
                 arity: self.locals.len() as u8,
                 result,
@@ -665,13 +953,16 @@ impl<'s> Compiler<'_, 's> {
             .map_err(|_| pos.error("function limit reached; use :reset"))?;
         self.in_function = true;
         self.saw_return = false;
-        self.block()?;
-        if result != Kind::Any && !self.saw_return {
-            return Err(pos.error("function needs a return value"));
-        }
-        self.emit(Op::Const(Value::Unit), pos)?;
-        if result != Kind::Any {
-            self.emit(Op::Builtin(Builtin::Check(result)), pos)?;
+        if let Some(tail) = self.block(true)? {
+            self.check_result(tail, pos)?;
+        } else {
+            if !matches!(result, Kind::Unit | Kind::Any) && !self.saw_return {
+                return Err(pos.error("function needs a return value"));
+            }
+            self.emit(Op::Const(Value::Unit), pos)?;
+            if result != Kind::Any {
+                self.emit(Op::Builtin(Builtin::Check(result)), pos)?;
+            }
         }
         self.emit(Op::Return, pos)?;
         self.in_function = false;
@@ -680,10 +971,33 @@ impl<'s> Compiler<'_, 's> {
         Ok(())
     }
 
+    // Account for operands beneath a nested block's locals on the value stack.
+    fn nested(&mut self, min: u8, pending: usize) -> Result<Kind, Error> {
+        self.temps += pending;
+        let result = self.expr(min)?;
+        self.temps -= pending;
+        Ok(result)
+    }
+
     fn expr(&mut self, min: u8) -> Result<Kind, Error> {
         self.enter()?;
         let Token { text, pos } = self.advance()?;
         let mut ty = match text {
+            "{" => match self.block_contents(true, None)? {
+                Some(kind) => kind,
+                None => {
+                    self.emit(Op::Const(Value::Unit), pos)?;
+                    Kind::Unit
+                }
+            },
+            "if" => self.conditional(true, true)?.unwrap(),
+            "match" => self.match_expr(pos)?,
+            "try" => self.attempt(pos)?,
+            "[" => self.array(pos)?,
+            "(" if self.take(")")? => {
+                self.emit(Op::Const(Value::Unit), pos)?;
+                Kind::Unit
+            }
             "(" => {
                 let t = self.expr(1)?;
                 self.expect(")", "expected ')'")?;
@@ -731,7 +1045,7 @@ impl<'s> Compiler<'_, 's> {
                 Kind::Text
             }
             _ if text.as_bytes().first().is_some_and(u8::is_ascii_digit) => {
-                if text.contains('.') {
+                if float_literal(text) {
                     let n = text
                         .parse::<f32>()
                         .ok()
@@ -746,6 +1060,7 @@ impl<'s> Compiler<'_, 's> {
                     Kind::Int
                 }
             }
+            "struct" | "Self" => self.named_expr(text, pos)?,
             _ if identifier(text) => self.named_expr(text, pos)?,
             _ => return Err(pos.error("expected an expression")),
         };
@@ -753,13 +1068,40 @@ impl<'s> Compiler<'_, 's> {
             let at = self.token.pos;
             if self.take("[")? {
                 ty.require(Kind::Array, at)?;
-                self.expr(1)?.require(Kind::Int, at)?;
+                if self.token.text == ".." {
+                    self.emit(Op::Const(Value::Int(0)), at)?;
+                } else {
+                    self.nested(1, 1)?.require(Kind::Int, at)?;
+                }
+                if self.take("..")? {
+                    if self.token.text == "]" {
+                        self.emit(Op::Const(Value::Unit), at)?;
+                    } else {
+                        let end = self.nested(1, 2)?;
+                        self.check(end, Kind::Int, at)?;
+                    }
+                    self.emit(Op::Slice, at)?;
+                    ty = Kind::Array;
+                } else {
+                    self.emit(Op::Index, at)?;
+                    ty = Kind::Int;
+                }
                 self.expect("]", "expected ']' after array index")?;
-                self.emit(Op::Index, at)?;
-                ty = Kind::Int;
             } else if self.take(".")? {
                 let pos = self.token.pos;
-                let (method, arity) = match self.name()? {
+                let name = self.name()?;
+                if self.token.text != "(" {
+                    let (id, kind) = self.field(ty, name, pos)?;
+                    self.emit(Op::Field(id), pos)?;
+                    ty = kind;
+                    continue;
+                }
+                if let Kind::Custom(id) = ty {
+                    let module = self.program.types[id as usize].module;
+                    ty = self.call(module, Some(id), name, true, pos)?;
+                    continue;
+                }
+                let (method, arity) = match name {
                     "on" => (Builtin::Write(Some(true)), 0),
                     "off" => (Builtin::Write(Some(false)), 0),
                     "toggle" => (Builtin::Write(None), 0),
@@ -782,7 +1124,9 @@ impl<'s> Compiler<'_, 's> {
                     _ => return Err(pos.error("unknown method")),
                 };
                 ty = ty.method(method, pos)?;
+                self.temps += 1;
                 self.arguments(arity, Some(method), 0)?;
+                self.temps -= 1;
                 self.emit(Op::Builtin(method), pos)?;
             } else {
                 break;
@@ -818,7 +1162,7 @@ impl<'s> Compiler<'_, 's> {
                 }
                 self.advance()?;
                 let start = self.pc();
-                let rhs = self.expr(prec + 1)?;
+                let rhs = self.nested(prec + 1, 1)?;
                 ty = ty.binary(op, rhs, pos)?;
                 if !self.program.code.fuse_binary(start, op, pos) {
                     self.emit(Op::Binary(op), pos)?;
@@ -829,6 +1173,19 @@ impl<'s> Compiler<'_, 's> {
         }
         self.depth -= 1;
         Ok(ty)
+    }
+
+    fn parameter(&mut self, index: usize, actual: Kind, pos: Position) -> Result<(), Error> {
+        let (expected, mutable) = self.program.params[index];
+        let checked = self.check(actual, expected, pos)?;
+        let record =
+            matches!(checked, Kind::Custom(id) if !self.program.types[id as usize].is_enum);
+        if !mutable && (record || matches!(checked, Kind::Array | Kind::Any)) {
+            self.emit(Op::Builtin(Builtin::ReadOnly), pos)?;
+        } else if mutable && record {
+            self.emit(Op::Builtin(Builtin::WritableRecord), pos)?;
+        }
+        Ok(())
     }
 
     fn arguments(&mut self, arity: u8, builtin: Option<Builtin>, params: u16) -> Result<(), Error> {
@@ -871,10 +1228,10 @@ impl<'s> Compiler<'_, 's> {
                 };
                 result.map_err(|msg| pos.error(msg))?;
             }
-            let kind = self.expr(1)?;
+            let kind = self.nested(1, i as usize)?;
             match builtin {
                 None => {
-                    self.check(kind, self.program.params[params as usize + i as usize], pos)?;
+                    self.parameter(params as usize + i as usize, kind, pos)?;
                 }
                 Some(Print) => (),
                 Some(Set) => kind
@@ -890,13 +1247,25 @@ impl<'s> Compiler<'_, 's> {
                 _ => kind.require(Kind::Int, pos)?,
             }
         }
+        if arity > 0 {
+            self.take(",")?;
+        }
         self.expect(")", "expected ')' or fewer arguments")
     }
 
     fn named_expr(&mut self, name: &str, pos: Position) -> Result<Kind, Error> {
         use Builtin::*;
+        if matches!(self.token.text, "::" | "{")
+            && let Some(id) = self.custom(self.module, name)
+            && (self.token.text == "::" || self.resolve(name, pos, false).is_err())
+        {
+            return self.constructor(id, pos);
+        }
         if self.take("::")? {
             let method = self.name()?;
+            if let Some(module) = self.module_id(name) {
+                return self.qualified(module, method, pos);
+            }
             if let Some(function) = library::lookup(name, method) {
                 let signature = function.signature();
                 self.expect("(", "expected '('")?;
@@ -905,8 +1274,11 @@ impl<'s> Compiler<'_, 's> {
                         self.expect(",", "expected another argument")?;
                     }
                     let at = self.token.pos;
-                    let actual = self.expr(1)?;
+                    let actual = self.nested(1, i)?;
                     self.check(actual, expected, at)?;
+                }
+                if !signature.args.is_empty() {
+                    self.take(",")?;
                 }
                 self.expect(")", "expected ')' or fewer arguments")?;
                 self.emit(Op::Builtin(Library(function)), pos)?;
@@ -975,16 +1347,6 @@ impl<'s> Compiler<'_, 's> {
                 _ => Kind::Int,
             });
         }
-        let f = self
-            .program
-            .functions
-            .iter()
-            .rev()
-            .find(|f| f.name == name)
-            .ok_or_else(|| pos.error("unknown function; define it before use"))?;
-        let (to, args, params, result) = (f.entry, f.arity, f.params, f.result);
-        self.arguments(args, None, params)?;
-        self.emit(Op::Call { to, args }, pos)?;
-        Ok(result)
+        self.call(self.module, None, name, false, pos)
     }
 }

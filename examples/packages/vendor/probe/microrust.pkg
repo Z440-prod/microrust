@@ -1,0 +1,2 @@
+package probe 1.1.0
+requires adc_scale 1.0.0

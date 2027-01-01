@@ -3,6 +3,10 @@
 
 mod board;
 mod console;
+#[cfg(feature = "pico2w")]
+mod network;
+#[cfg(feature = "pico2w")]
+mod transport;
 
 use board::{Board, Hardware};
 use embassy_executor::Spawner;
@@ -68,7 +72,7 @@ mod wireless {
         runner.run().await
     }
 
-    pub async fn led(
+    pub async fn init(
         spawner: Spawner,
         pio: Peri<'static, PIO0>,
         dma: Peri<'static, DMA_CH0>,
@@ -76,7 +80,7 @@ mod wireless {
         data: Peri<'static, PIN_24>,
         select: Peri<'static, PIN_25>,
         clock: Peri<'static, PIN_29>,
-    ) -> Option<cyw43::Control<'static>> {
+    ) -> Option<network::Station> {
         let mut pio = pio::Pio::new(pio, Irqs);
         let power = Output::new(enable, Level::Low);
         let cs = Output::new(select, Level::High);
@@ -92,7 +96,7 @@ mod wireless {
         );
         static STATE: StaticCell<cyw43::State> = StaticCell::new();
         with_timeout(Duration::from_secs(5), async {
-            let (_, mut control, runner) = cyw43::new(
+            let (device, mut control, runner) = cyw43::new(
                 STATE.init(cyw43::State::new()),
                 power,
                 spi,
@@ -103,7 +107,7 @@ mod wireless {
             spawner.spawn(driver(runner).unwrap());
             control.init(cyw43_setup::CLM).await;
             control.gpio_set(0, false).await;
-            control
+            network::Station::new(spawner, control, device)
         })
         .await
         .ok()
@@ -137,7 +141,7 @@ async fn main(spawner: Spawner) -> ! {
     #[cfg(not(feature = "pico2w"))]
     let led = Output::new(p.PIN_25, Level::Low);
     #[cfg(feature = "pico2w")]
-    let led = wireless::led(
+    let led = wireless::init(
         spawner, p.PIO0, p.DMA_CH0, p.PIN_23, p.PIN_24, p.PIN_25, p.PIN_29,
     )
     .await;

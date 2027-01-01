@@ -2,12 +2,14 @@ use crate::{Error, LED, Position, TEMPERATURE, compiler};
 use crate::{peripherals, types::Kind};
 use core::fmt;
 use heapless::{String, Vec};
-// The pool is at most 512 words. The upper offset bit protects immutable aliases.
+// The upper offset bit protects immutable aliases.
 const READ_ONLY: u16 = 1 << 15;
 
 #[path = "code.rs"]
 mod code;
 use code::Code;
+#[path = "arena.rs"]
+mod arena;
 #[path = "library/mod.rs"]
 pub mod library;
 
@@ -29,6 +31,8 @@ pub enum Value {
     Pin(u8, Mode),
     Float(f32),
     Array(u16, u16),
+    Record(u8, u16),
+    Variant(u8, u8),
     Pwm,
     I2c,
     Spi,
@@ -41,6 +45,7 @@ pub enum Action {
     Sleep(u32),
     SleepUs(u32),
     ClockHz,
+    Network(crate::Network),
     Millis,
     Micros,
     Configure(u8, Mode),
@@ -109,8 +114,9 @@ pub(crate) enum Builtin {
     UartRead,
     UartWrite,
     WriteBytes,
-    At(Slot),
+    At,
     ReadOnly,
+    WritableRecord,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -131,6 +137,28 @@ pub(crate) enum Binary {
     Xor,
     Shl,
     Shr,
+}
+
+impl Binary {
+    pub(crate) fn integer(self, a: i32, b: i32) -> Result<i32, &'static str> {
+        use Binary::*;
+        match self {
+            And => Some(a & b),
+            Or => Some(a | b),
+            Xor => Some(a ^ b),
+            Div | Mod if b == 0 => return Err("division by zero"),
+            Shl | Shr if !(0..32).contains(&b) => return Err("shift must be 0..31"),
+            Add => a.checked_add(b),
+            Sub => a.checked_sub(b),
+            Mul => a.checked_mul(b),
+            Div => a.checked_div(b),
+            Mod => a.checked_rem(b),
+            Shl => a.checked_shl(b as u32),
+            Shr => a.checked_shr(b as u32),
+            _ => return Err("expected an integer operator"),
+        }
+        .ok_or("integer overflow")
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -167,12 +195,25 @@ pub(crate) enum Op<T = Value> {
     BinaryImmediate(Binary, u16),
     BinarySlot(Binary, Slot),
     Index,
-    SetIndex(Slot),
+    Slice,
+    SetIndex,
     Array(u16),
     List(u8),
+    Record(u8),
+    Variant(u8, u8),
+    Field(u8),
+    SetField(u8, bool),
+    Dup,
+    Unscope(u8),
+    NoMatch,
+    Try(u16),
+    EndTry,
+    Repeat(u16, u8),
     Pop(u8),
     Jump(u16),
     Range(u16),
+    Inclusive(u16),
+    Each(u16),
     Branch { to: u16, kind: BranchKind },
     CheckBool,
     Call { to: u16, args: u8 },
@@ -181,10 +222,27 @@ pub(crate) enum Op<T = Value> {
     Echo,
 }
 
-pub(crate) type Name = String<32>;
+#[derive(Clone, Copy)]
+pub(crate) struct Name(u16, u16);
+
+impl Name {
+    pub fn store(pool: &mut String<4096>, name: &str, pos: Position) -> Result<Self, Error> {
+        let start = if let Some(start) = pool.find(name) {
+            start
+        } else {
+            let start = pool.len();
+            pool.push_str(name)
+                .map_err(|_| pos.error("name storage exhausted; use :reset"))?;
+            start
+        };
+        Ok(Self(start as u16, (start + name.len()) as u16))
+    }
+}
 
 pub(crate) struct Global {
     pub name: Name,
+    pub module: u8,
+    pub public: bool,
     pub mutable: bool,
     pub value: Option<Value>,
     pub kind: Kind,
@@ -193,18 +251,108 @@ pub(crate) struct Global {
 
 pub(crate) struct Function {
     pub name: Name,
+    pub module: u8,
+    pub public: bool,
+    pub owner: Option<u8>,
+    pub receiver: bool,
     pub entry: u16,
     pub arity: u8,
     pub params: u16,
     pub result: Kind,
 }
 
+pub(crate) struct DataType {
+    pub name: Name,
+    pub module: u8,
+    pub public: bool,
+    pub is_enum: bool,
+    pub first: u8,
+    pub count: u8,
+}
+
+pub(crate) struct Member {
+    pub name: Name,
+    pub public: bool,
+    pub kind: Kind,
+    pub owner: u8,
+}
+
 pub(crate) struct Program {
     pub code: Code,
-    pub functions: Vec<Function, 32>,
-    pub globals: Vec<Global, 64>,
+    pub names: String<4096>,
+    pub modules: Vec<Name, 32>,
+    pub types: Vec<DataType, 32>,
+    pub members: Vec<Member, 128>,
+    pub functions: Vec<Function, 96>,
+    pub globals: Vec<Global, 96>,
     pub strings: String<4096>,
-    pub params: Vec<Kind, 256>,
+    pub params: Vec<(Kind, bool), 512>,
+}
+
+impl Program {
+    pub fn name(&self, id: Name) -> &str {
+        &self.names[id.0 as usize..id.1 as usize]
+    }
+
+    pub fn members(&self, id: u8) -> &[Member] {
+        let ty = &self.types[id as usize];
+        let first = ty.first as usize;
+        &self.members[first..first + ty.count as usize]
+    }
+
+    fn definitions(&self) -> Definitions {
+        Definitions {
+            functions: self.functions.len(),
+            modules: self.modules.len(),
+            types: self.types.len(),
+            members: self.members.len(),
+            params: self.params.len(),
+        }
+    }
+
+    fn rollback(&mut self, mark: Definitions) {
+        self.functions.truncate(mark.functions);
+        self.modules.truncate(mark.modules);
+        self.types.truncate(mark.types);
+        self.members.truncate(mark.members);
+        self.params.truncate(mark.params);
+        // A runtime error may retain globals that were initialized before the fault.
+        let end = self
+            .globals
+            .iter()
+            .map(|g| g.name)
+            .chain(self.functions.iter().map(|f| f.name))
+            .chain(self.members.iter().map(|m| m.name))
+            .chain(self.types.iter().map(|t| t.name))
+            .chain(self.modules.iter().copied())
+            .map(|n| n.1)
+            .max()
+            .unwrap_or(0);
+        self.names.truncate(end as usize);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Definitions {
+    functions: usize,
+    modules: usize,
+    types: usize,
+    members: usize,
+    params: usize,
+}
+
+impl Definitions {
+    const EMPTY: Self = Self {
+        functions: 0,
+        modules: 0,
+        types: 0,
+        members: 0,
+        params: 0,
+    };
+
+    fn schema_changed(self, p: &Program) -> bool {
+        self.modules != p.modules.len() || self.types != p.types.len()
+    }
 }
 
 struct Frame {
@@ -212,16 +360,26 @@ struct Frame {
     base: usize,
 }
 
+struct Handler {
+    resume: u16,
+    base: u16,
+    stack: u16,
+    calls: u16,
+}
+
 /// The value stack holds both temporary results and each active function's locals.
 pub struct Vm {
     program: Program,
     stack: Vec<Value, 256>,
     calls: Vec<Frame, 32>,
+    handlers: Vec<Handler, 16>,
     base: usize,
     pc: usize,
     retained: usize,
-    committed_functions: usize,
+    committed: Definitions,
+    saved: Vec<Value, 96>,
     data: Vec<i32, { crate::ARRAY_WORDS }>,
+    fields: Vec<Value, 256>,
     rng: u32,
     waiting: bool,
     at: usize,
@@ -238,6 +396,10 @@ impl Vm {
         Self {
             program: Program {
                 code: Code::new(),
+                names: String::new(),
+                modules: Vec::new(),
+                types: Vec::new(),
+                members: Vec::new(),
                 globals: Vec::new(),
                 functions: Vec::new(),
                 strings: String::new(),
@@ -245,11 +407,14 @@ impl Vm {
             },
             stack: Vec::new(),
             calls: Vec::new(),
+            handlers: Vec::new(),
             base: 0,
             pc: 0,
             retained: 0,
-            committed_functions: 0,
+            committed: Definitions::EMPTY,
+            saved: Vec::new(),
             data: Vec::new(),
+            fields: Vec::new(),
             // Keep the static VM zero-initialized so it needs no flash image.
             rng: 0,
             waiting: false,
@@ -259,17 +424,26 @@ impl Vm {
 
     pub fn clear(&mut self) {
         self.program.globals.clear();
-        self.program.functions.clear();
+        self.program.rollback(Definitions::EMPTY);
         self.program.strings.clear();
-        self.program.params.clear();
+        self.saved.clear();
         self.data.clear();
+        self.fields.clear();
         self.rng = 0;
         self.retained = 0;
-        self.committed_functions = 0;
+        self.committed = Definitions::EMPTY;
         self.stop();
     }
 
     pub fn stop(&mut self) {
+        // A failed new type or module must leave no values with dangling type IDs.
+        if self.committed.schema_changed(&self.program) {
+            self.program.globals.truncate(self.saved.len());
+            for (g, &v) in self.program.globals.iter_mut().zip(&self.saved) {
+                g.value = Some(v);
+            }
+        }
+        self.saved.clear();
         // A failed initializer must not shadow the preceding REPL definition.
         while self
             .program
@@ -279,32 +453,18 @@ impl Vm {
         {
             self.program.globals.pop();
         }
-        self.program.functions.truncate(self.committed_functions);
-        let count = self
-            .program
-            .functions
-            .last()
-            .map_or(0, |f| f.params as usize + f.arity as usize);
-        self.program.params.truncate(count);
+        self.program.rollback(self.committed);
         self.program.code.truncate(self.retained);
-        if !self.data.is_empty() {
-            // Interrupts can land between array allocation and its binding.
-            let end = self
+        self.stack.clear();
+        self.compact_records();
+        self.compact_arrays();
+        if !self.program.strings.is_empty() {
+            let globals = self
                 .program
                 .globals
                 .iter()
-                .filter_map(|g| match g.value {
-                    Some(Value::Array(start, n)) => {
-                        Some(usize::from(start & !READ_ONLY) + usize::from(n))
-                    }
-                    _ => None,
-                })
-                .max()
-                .unwrap_or(0);
-            self.data.truncate(end);
-        }
-        if !self.program.strings.is_empty() {
-            let globals = self.program.globals.iter().filter_map(|g| g.value);
+                .filter_map(|g| g.value)
+                .chain(self.fields.iter().copied());
             let end = globals
                 .chain(self.program.code.literals())
                 .filter_map(|v| match v {
@@ -315,8 +475,8 @@ impl Vm {
                 .unwrap_or(0);
             self.program.strings.truncate(end as usize);
         }
-        self.stack.clear();
         self.calls.clear();
+        self.handlers.clear();
         self.base = 0;
         self.pc = self.retained;
         self.waiting = false;
@@ -331,19 +491,18 @@ impl Vm {
             self.compact_text();
         }
         let p = &mut self.program;
-        let checkpoint = (
-            p.globals.len(),
-            p.functions.len(),
-            p.strings.len(),
-            p.params.len(),
-        );
+        let globals = p.globals.len();
+        let bytes = p.strings.len();
         if let Err(e) = compiler::compile(p, source, self.data.len()) {
             p.code.truncate(self.retained);
-            p.globals.truncate(checkpoint.0);
-            p.functions.truncate(checkpoint.1);
-            p.strings.truncate(checkpoint.2);
-            p.params.truncate(checkpoint.3);
+            p.globals.truncate(globals);
+            p.strings.truncate(bytes);
+            p.rollback(self.committed);
             return Err(e);
+        }
+        if self.committed.schema_changed(p) {
+            self.saved
+                .extend(p.globals[..globals].iter().map(|g| g.value.unwrap()));
         }
         Ok(())
     }
@@ -356,11 +515,11 @@ impl Vm {
     pub fn resources(&self) -> impl fmt::Display + '_ {
         let p = &self.program;
         // The formatter borrows the VM so this also works on targets without a heap.
-        SessionUsage(p, self.data.len())
+        SessionUsage(p, self.data.len(), self.fields.len())
     }
 
     pub fn display(&self, value: Value) -> impl fmt::Display + '_ {
-        DisplayValue(value, &self.program.strings)
+        DisplayValue(value, &self.program)
     }
 
     fn fail(&self, msg: &'static str) -> Error {
@@ -497,15 +656,24 @@ impl Vm {
     }
 
     fn binary(&mut self, op: Binary, rhs: Value) -> Result<(), Error> {
+        let lhs = *self
+            .stack
+            .last()
+            .ok_or_else(|| self.fail("missing value"))?;
+        let result = self.calculate(op, lhs, rhs)?;
+        *self.stack.last_mut().unwrap() = result;
+        Ok(())
+    }
+
+    fn calculate(&self, op: Binary, lhs: Value, rhs: Value) -> Result<Value, Error> {
         use Binary::*;
         use Value::{Bool, Float, Int};
-        let lhs = self.pop()?;
         if matches!(op, Eq | Ne) {
             let equal = match (lhs, rhs) {
                 (Value::Text(..), Value::Text(..)) => self.text(lhs) == self.text(rhs),
                 _ => lhs == rhs,
             };
-            return self.push(Bool(equal == matches!(op, Eq)));
+            return Ok(Bool(equal == matches!(op, Eq)));
         }
         let (a, b) = match (lhs, rhs) {
             (Int(a), Int(b)) => (a, b),
@@ -525,7 +693,7 @@ impl Vm {
                 if matches!(v,Float(n) if !n.is_finite()) {
                     return Err(self.fail("float overflow"));
                 }
-                return self.push(v);
+                return Ok(v);
             }
             _ => return Err(self.fail("expected two integers or two f32 values")),
         };
@@ -534,24 +702,9 @@ impl Vm {
             Le => Bool(a <= b),
             Gt => Bool(a > b),
             Lt => Bool(a < b),
-            And => Int(a & b),
-            Or => Int(a | b),
-            Xor => Int(a ^ b),
-            Div | Mod if b == 0 => return Err(self.fail("division by zero")),
-            Shl | Shr if !(0..32).contains(&b) => return Err(self.fail("shift must be 0..31")),
-            _ => Int(match op {
-                Add => a.checked_add(b),
-                Sub => a.checked_sub(b),
-                Mul => a.checked_mul(b),
-                Div => a.checked_div(b),
-                Mod => a.checked_rem(b),
-                Shl => a.checked_shl(b as u32),
-                Shr => a.checked_shr(b as u32),
-                _ => unreachable!(),
-            }
-            .ok_or_else(|| self.fail("integer overflow"))?),
+            _ => Int(op.integer(a, b).map_err(|msg| self.fail(msg))?),
         };
-        self.push(value)
+        Ok(value)
     }
 
     fn bus_byte(&mut self) -> Result<u8, Error> {
@@ -567,10 +720,14 @@ impl Vm {
                 Kind::of(v).require(kind, self.position())?;
                 v
             }
-            ReadOnly => match self.pop()? {
-                Value::Array(start, len) => Value::Array(start | READ_ONLY, len),
-                v => v,
-            },
+            ReadOnly => self.pop()?.read_only(),
+            WritableRecord => {
+                let value = self.pop()?;
+                if matches!(value, Value::Record(_, start) if start & READ_ONLY != 0) {
+                    return Err(self.fail("record is read-only"));
+                }
+                value
+            }
             Length => match self.pop()? {
                 Value::Array(_, n) => Value::Int(n.into()),
                 Value::Text(a, b) => Value::Int(i32::from(b) - i32::from(a)),
@@ -592,11 +749,11 @@ impl Vm {
                     .ok_or_else(|| self.fail("integer overflow"))?;
                 Value::Int(sum)
             }
-            At(slot) => {
-                let Some(&Value::Int(index)) = self.stack.last() else {
+            At => {
+                let [.., array, Value::Int(index)] = self.stack.as_slice() else {
                     return Err(self.fail("expected an integer index"));
                 };
-                let i = self.array_index(self.load(slot)?, index, true)?;
+                let i = self.array_index(*array, *index, true)?;
                 Value::Int(self.data[i])
             }
             AsFloat => match self.pop()? {
@@ -783,16 +940,43 @@ impl Vm {
 
     /// Run a bounded turn. After an I/O event, supply its result on the next call.
     pub fn run(&mut self, reply: Value) -> Result<Event, Error> {
+        match self.step(reply) {
+            Err(error) if self.catch(error.message) => Ok(Event::Yield),
+            result => result,
+        }
+    }
+
+    /// Report a device error instead of a reply. Resume with Unit only when caught.
+    pub fn io_error(&mut self, message: &str) -> bool {
+        self.waiting && self.catch(message)
+    }
+
+    fn catch(&mut self, message: &str) -> bool {
+        let Some(handler) = self.handlers.pop() else {
+            return false;
+        };
+        self.calls.truncate(handler.calls as usize);
+        self.stack.truncate(handler.stack as usize);
+        self.base = handler.base as usize;
+        self.pc = handler.resume as usize;
+        self.waiting = false;
+        let Ok(value) = self.store_text(message) else {
+            return false;
+        };
+        self.stack.push(value).is_ok()
+    }
+
+    fn step(&mut self, reply: Value) -> Result<Event, Error> {
         if self.waiting {
             self.push(reply)?;
             self.waiting = false;
         }
         for _ in 0..512 {
             let Some(op) = self.program.code.op(self.pc) else {
-                if self.program.functions.len() != self.committed_functions {
+                if self.program.functions.len() != self.committed.functions {
                     self.retained = self.program.code.len();
-                    self.committed_functions = self.program.functions.len();
                 }
+                self.committed = self.program.definitions();
                 self.stop();
                 return Ok(Event::Done);
             };
@@ -839,14 +1023,34 @@ impl Vm {
                     let i = self.array_index(arr, n, false)?;
                     self.push(Value::Int(self.data[i]))?;
                 }
-                Op::SetIndex(slot) => {
+                Op::Slice => {
+                    let end = self.pop()?;
+                    let first = self.int()?;
+                    let array = self.pop()?;
+                    let Value::Array(start, len) = array else {
+                        return Err(self.fail("expected an array"));
+                    };
+                    let last = match end {
+                        Value::Unit => i32::from(len),
+                        Value::Int(n) => n,
+                        _ => return Err(self.fail("expected an integer")),
+                    };
+                    if first < 0 || last <= first || last > i32::from(len) {
+                        return Err(self.fail("expected a nonempty slice within the array"));
+                    }
+                    self.array_index(array, last - 1, false)?;
+                    self.push(Value::Array(start + first as u16, (last - first) as u16))?;
+                }
+                Op::SetIndex => {
                     let v = self.int()?;
                     let n = self.int()?;
-                    let i = self.array_index(self.load(slot)?, n, true)?;
+                    let array = self.pop()?;
+                    let i = self.array_index(array, n, true)?;
                     self.data[i] = v;
                 }
                 Op::Array(len) => {
                     let first = self.int()?;
+                    self.ensure_array(len as usize)?;
                     let start = self.data.len();
                     self.data
                         .resize(start + len as usize, first)
@@ -854,15 +1058,13 @@ impl Vm {
                     self.push(Value::Array(start as u16, len))?;
                 }
                 Op::List(n) => {
+                    self.ensure_array(n as usize)?;
                     let start = self.data.len();
                     let from = self
                         .stack
                         .len()
                         .checked_sub(n as usize)
                         .ok_or_else(|| self.fail("invalid list"))?;
-                    if start + n as usize > self.data.capacity() {
-                        return Err(self.fail("array storage exhausted"));
-                    }
                     if self.stack[from..]
                         .iter()
                         .any(|v| !matches!(v, Value::Int(_)))
@@ -877,6 +1079,57 @@ impl Vm {
                     self.stack.truncate(from);
                     self.push(Value::Array(start as u16, n.into()))?;
                 }
+                Op::Record(id) => self.new_record(id)?,
+                Op::Variant(id, index) => self.push(Value::Variant(id, index))?,
+                Op::Field(id) => {
+                    let value = self.pop()?;
+                    let (i, read_only) = self.field_index(value, id)?;
+                    let field = self.fields[i];
+                    self.push(if read_only { field.read_only() } else { field })?;
+                }
+                Op::SetField(id, keep) => {
+                    let field = self.pop()?;
+                    let value = self.pop()?;
+                    let (i, read_only) = self.field_index(value, id)?;
+                    if read_only {
+                        return Err(self.fail("record is read-only"));
+                    }
+                    self.fields[i] = field;
+                    if keep {
+                        self.push(value)?;
+                    }
+                }
+                Op::Dup => {
+                    let v = *self
+                        .stack
+                        .last()
+                        .ok_or_else(|| self.fail("missing value"))?;
+                    self.push(v)?;
+                }
+                Op::Unscope(count) => {
+                    let value = self.pop()?;
+                    let base = self
+                        .stack
+                        .len()
+                        .checked_sub(count as usize)
+                        .ok_or_else(|| self.fail("missing locals"))?;
+                    self.stack.truncate(base);
+                    self.push(value)?;
+                }
+                Op::NoMatch => return Err(self.fail("no matching pattern")),
+                Op::Try(resume) => {
+                    self.handlers
+                        .push(Handler {
+                            resume,
+                            base: self.base as u16,
+                            stack: self.stack.len() as u16,
+                            calls: self.calls.len() as u16,
+                        })
+                        .map_err(|_| self.fail("too many active error handlers"))?;
+                }
+                Op::EndTry => {
+                    self.handlers.pop();
+                }
                 Op::Pop(n) => self.stack.truncate(
                     self.stack
                         .len()
@@ -884,16 +1137,45 @@ impl Vm {
                         .ok_or_else(|| self.fail("missing values"))?,
                 ),
                 Op::Jump(to) => self.pc = to as usize,
-                Op::Range(exit) => {
+                Op::Repeat(to, count) => {
+                    let len = self
+                        .stack
+                        .len()
+                        .checked_sub(count as usize)
+                        .ok_or_else(|| self.fail("missing loop locals"))?;
+                    self.stack.truncate(len);
+                    self.pc = to as usize;
+                }
+                Op::Range(exit) | Op::Inclusive(exit) => {
                     let [.., Value::Int(next), Value::Int(end)] = self.stack.as_mut_slice() else {
                         return Err(self.fail("range requires integer bounds"));
                     };
-                    if *next >= *end {
+                    if *next > *end || *next == *end && matches!(op, Op::Range(_)) {
                         self.pc = exit as usize;
                     } else {
                         let current = *next;
-                        *next += 1;
+                        if current == *end {
+                            // An inclusive range ending at i32::MAX cannot increment.
+                            *next = 1;
+                            *end = 0;
+                        } else {
+                            *next += 1;
+                        }
                         self.push(Value::Int(current))?;
+                    }
+                }
+                Op::Each(exit) => {
+                    let [.., array @ Value::Array(..), Value::Int(index)] = self.stack.as_slice()
+                    else {
+                        return Err(self.fail("expected an array to iterate"));
+                    };
+                    let range = self.array_range(*array, false).map_err(|s| self.fail(s))?;
+                    if *index as usize >= range.len() {
+                        self.pc = exit as usize;
+                    } else {
+                        let value = self.data[range.start + *index as usize];
+                        *self.stack.last_mut().unwrap() = Value::Int(*index + 1);
+                        self.push(Value::Int(value))?;
                     }
                 }
                 Op::Branch { to, kind } => {
@@ -928,6 +1210,13 @@ impl Vm {
                 }
                 Op::Return => {
                     let result = self.pop()?;
+                    while self
+                        .handlers
+                        .last()
+                        .is_some_and(|h| h.calls as usize == self.calls.len())
+                    {
+                        self.handlers.pop();
+                    }
                     self.stack.truncate(self.base);
                     let frame = self
                         .calls
@@ -955,17 +1244,22 @@ impl Vm {
     }
 }
 
-struct SessionUsage<'a>(&'a Program, usize);
+struct SessionUsage<'a>(&'a Program, usize, usize);
 impl fmt::Display for SessionUsage<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let p = self.0;
         write!(
             f,
-            "VM {} bytes | code {}/2048 | globals {}/64 | functions {}/32 | text {}/4096 B | array {}/{} words",
+            "VM {} bytes | code {}/{} | globals {}/96 | functions {}/96 | modules {}/32 | types {}/32 | fields {}/256 | names {}/4096 B | text {}/4096 B | array {}/{} words",
             size_of::<Vm>(),
             p.code.len(),
+            code::CAPACITY,
             p.globals.len(),
             p.functions.len(),
+            p.modules.len(),
+            p.types.len(),
+            self.2,
+            p.names.len(),
             p.strings.len(),
             self.1,
             crate::ARRAY_WORDS
@@ -973,7 +1267,7 @@ impl fmt::Display for SessionUsage<'_> {
     }
 }
 
-struct DisplayValue<'a>(Value, &'a str);
+struct DisplayValue<'a>(Value, &'a Program);
 impl fmt::Display for DisplayValue<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
@@ -981,12 +1275,26 @@ impl fmt::Display for DisplayValue<'_> {
             Value::Bool(b) => write!(f, "{b}"),
             Value::Float(n) => write!(f, "{n}"),
             Value::Array(_, n) => write!(f, "array[{n}]"),
+            Value::Record(id, _) | Value::Variant(id, _) => {
+                let Some(ty) = self.1.types.get(id as usize) else {
+                    return f.write_str("<invalid type>");
+                };
+                f.write_str(self.1.name(ty.name))?;
+                if let Value::Variant(_, index) = self.0 {
+                    let Some(v) = self.1.members(id).get(index as usize) else {
+                        return f.write_str("::<invalid variant>");
+                    };
+                    write!(f, "::{}", self.1.name(v.name))?;
+                }
+                Ok(())
+            }
             Value::Pwm => f.write_str("PWM(GP0)"),
             Value::I2c => f.write_str("I2C0(GP4, GP5)"),
             Value::Spi => f.write_str("SPI0(GP18, GP19, GP16)"),
             Value::Uart => f.write_str("UART0(GP12, GP13)"),
             Value::Text(a, b) => f.write_str(
                 self.1
+                    .strings
                     .get(a as usize..b as usize)
                     .unwrap_or("<invalid text>"),
             ),

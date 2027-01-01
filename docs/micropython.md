@@ -45,7 +45,7 @@ The [RP2 startup code](https://github.com/micropython/micropython/blob/v1.29.0/p
 
 A soft reset clears the Python session. A soft reset through raw mode skips `main.py`, which lets a tool regain control. The [mpremote run command](https://docs.micropython.org/en/v1.29.0/reference/mpremote.html) can execute a file from the computer while leaving the saved program in place. Other tool commands can interrupt a running program or reset the session. [Reset and boot behavior](https://docs.micropython.org/en/v1.29.0/reference/reset_boot.html)
 
-The [RP2 storage setup](https://github.com/micropython/micropython/blob/v1.29.0/ports/rp2/modules/_boot.py) can format its LittleFS volume when it cannot mount it. That is a risk when two firmware images disagree about flash layout. microRust uses [two reserved sectors](boards.md#prompt-and-startup), checks their contents before erasing and separates testing in RAM from saving for the next boot. [Storage tests](../tests/storage.rs) exercise loss of power during a save using a flash model.
+The [RP2 storage setup](https://github.com/micropython/micropython/blob/v1.29.0/ports/rp2/modules/_boot.py) can format its LittleFS volume when it cannot mount it. That is a risk when two firmware images disagree about flash layout. microRust uses [two reserved 16 KiB slots](storage.md), checks their contents before erasing and separates testing in RAM from saving for the next boot. [Storage tests](../tests/storage.rs) exercise loss of power during a save using a flash model.
 
 ## Memory, libraries and timing
 

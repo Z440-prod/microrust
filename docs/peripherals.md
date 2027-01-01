@@ -62,6 +62,6 @@ Use `Spi::new(1_000_000)` for SPI0 on GP18/GP19/GP16 and `Uart::new(115_200)` fo
 
 PWM and ordinary GPIO cannot both claim GP0. GPIO cannot share pins with an active I²C, SPI or UART controller. Use `:reset` to release the pins before changing roles. A new `send` or `:run` also starts a fresh hardware session.
 
-A running program interrupted by Ctrl-C or a runtime error stops PWM. Normal completion can leave PWM running. Digital outputs and the onboard LED can retain their state after a program stops. Set outputs explicitly to the desired level. A session reset returns configured external digital outputs to inputs. Use `Pin::led().off();` to turn the LED off.
+Ctrl-C during execution, an uncaught error or a device I/O fault stops PWM. With a device I/O fault the board stops PWM before entering a `catch` block. Catching an arithmetic error can leave PWM running, as can normal completion or Ctrl-C at an idle prompt. Use `:reset` to release the controller. Digital outputs and the onboard LED can retain their state after a program stops. Set outputs explicitly to the desired level. A session reset returns configured external digital outputs to inputs. Use `Pin::led().off();` to turn the LED off.
 
 The desktop simulates digital levels, checks pin conflicts and prints PWM settings. Real ADC readings and bus transfers require a board. See [verification](verification.md) for the exact test coverage.

@@ -1,0 +1,24 @@
+// This test never joins a network or transmits a packet.
+let available = wifi::available();
+assert(!wifi::connected());
+if available { wifi::disconnect(); }
+let mut octets = [0; 4];
+let offline = try {
+    wifi::ip(octets);
+    false
+} catch error {
+    error.len() > 0
+};
+assert(offline && octets.sum() == 0);
+
+// Type-check every network operation without executing it.
+fn transport(ssid: str, passphrase: str, server: Array, port: i32, packet: Array) {
+    let mut local = [0; 4];
+    let mut reply = [0; 32];
+    wifi::connect(ssid, passphrase);
+    wifi::ip(local);
+    net::udp_send(server, port, packet);
+    net::udp_request(server, port, packet, reply);
+    net::tcp_request(server, port, packet, reply);
+}
+print("OK");

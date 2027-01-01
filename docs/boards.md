@@ -12,21 +12,21 @@ Use the model printed on the board. Pico 2 and Pico 2 W both report RP2350 in BO
 
 ## Use a prebuilt image
 
-Download [the firmware archive and checksums](https://github.com/Z440-prod/microrust/releases/tag/v0.3.0). From the folder where you saved both files, run the following commands. Use the board feature from the table. The example uses Pico 2 W.
+Download [the firmware archive and checksums](https://github.com/Z440-prod/microrust/releases/tag/v0.4.0). From the folder where you saved both files, run the following commands. Use the board feature from the table. The example uses Pico 2 W.
 
 ```sh
 set -eu
-grep '  microrust-0.3.0-firmware.zip$' SHA256SUMS | sha256sum -c -
-unzip microrust-0.3.0-firmware.zip
-cd microrust-0.3.0-firmware
+grep '  microrust-0.4.0-firmware.zip$' SHA256SUMS | sha256sum -c -
+unzip microrust-0.4.0-firmware.zip
+cd microrust-0.4.0-firmware
 sha256sum -c SHA256SUMS
 board=pico2w
 picotool info -a "microrust-$board.uf2"
 ```
 
-Check the board name, then skip to [Protect existing flash](#protect-existing-flash). The separate [Linux x86-64 download](https://github.com/Z440-prod/microrust/releases/download/v0.3.0/microrust-0.3.0-linux-x86_64.tar.gz) contains the CLI and examples. Run `./microrust` in that extracted folder in place of `target/release/microrust`.
+Check the board name, then skip to [Protect existing flash](#protect-existing-flash). The separate [Linux x86-64 download](https://github.com/Z440-prod/microrust/releases/download/v0.4.0/microrust-0.4.0-linux-x86_64.tar.gz) contains the CLI and examples. Run `./microrust` in that extracted folder in place of `target/release/microrust`.
 
-Use the 0.3.0 CLI and firmware together for the standard library, SPI and UART. The source format and startup sectors from 0.2.0 are unchanged. Test a saved project against the new compiler before updating the board. An existing valid startup program can run on the next boot.
+Use the 0.4.0 CLI and firmware together. The board can still read startup programs saved by 0.2 and 0.3. It writes new saves to a separate area. See [storage and upgrades](storage.md). Test a saved project against the new compiler before updating the board. An existing valid startup program can run on the next boot.
 
 ## Build from source
 
@@ -42,12 +42,12 @@ case "$board" in
 esac
 rustup target add "$target"
 cargo build --locked --release
-cargo build --locked --release -p microrust-pico --target "$target" --features "$board"
-picotool uf2 convert "target/$target/release/microrust-pico" -t elf "microrust-$board.uf2" --family "$family"
+cargo build --locked --profile firmware -p microrust-pico --target "$target" --features "$board"
+picotool uf2 convert "target/$target/firmware/microrust-pico" -t elf "microrust-$board.uf2" --family "$family"
 picotool info -a "microrust-$board.uf2"
 ```
 
-Convert immediately after each build. Both Pico 2 variants use the same ELF path. Confirm the full model name in the UF2 description. The build rejects a mismatched target or more than one board feature.
+The `firmware` profile optimizes the interpreter for speed and the board code and dependencies for size. Use this profile to reproduce the release images. A regular `--release` board build can extend farther into flash. Convert immediately after each build. Both Pico 2 variants use the same ELF path. Confirm the full model name in the UF2 description. The build rejects a mismatched target or more than one board feature.
 
 ## Protect existing flash
 
@@ -111,7 +111,7 @@ The first command should print a greeting then `1`, `4`, `9` and `16`. The secon
 
 USB starts before the saved program. With a valid saved script, the firmware waits 750 ms after board setup for Ctrl-C, then runs the script even without a host. Opening the CLI sends Ctrl-C to reclaim the prompt. After a loop stops, set any outputs to the intended state. Disabling startup leaves an older copy in flash until it is reused.
 
-Two 4 KiB sectors start at offsets 632 KiB on Pico, 1,016 KiB on Pico 2 and 1,528 KiB on Pico 2 W. These positions precede the default MicroPython v1.29.0 filesystems. Other firmware can use those bytes differently. The save operation will refuse to erase unrecognized data. Each slot contains a 256-byte header and up to 3,840 bytes of UTF-8. Saving writes and reads back the inactive payload, then commits the generation, length and CRCs. A valid older slot can survive an interrupted save. An incomplete slot without a recognizable header may block another save. Back up the flash before investigating.
+The new startup area begins at 600 KiB on Pico, 984 KiB on Pico 2 and 1,496 KiB on Pico 2 W. Two 16 KiB slots each hold a 256-byte header and up to 16,128 bytes of UTF-8. Two legacy 4 KiB sectors follow and remain read-only. Save writes to an inactive slot. The loader chooses a valid record using its generation, checksums and text. Unrecognized data blocks a new program save. Back up the entire device before investigating. Read the [storage layout and recovery rules](storage.md) before downgrading firmware.
 
 ## Recovery
 
@@ -124,8 +124,8 @@ sha256sum -c SHA256SUMS && picotool load -v -x before.bin
 
 ## USB protocol for tools
 
-The host sets DTR and sends Ctrl-C followed by `:hello\n`. Status lines begin with byte `0x1e` and end with CRLF. Ordinary print lines have no status prefix.
+The host sets DTR and sends Ctrl-C twice followed by `:hello\n`. The second Ctrl-C clears any pending discard state after an interrupted upload. Status lines begin with byte `0x1e` and end with CRLF. Ordinary print lines have no status prefix.
 
 1. Wait for `microRust/1`. Send `:upload run LENGTH CRC\n` or `:upload save LENGTH CRC\n`. Use a decimal byte length and hexadecimal CRC-32/ISO-HDLC over the exact source bytes.
-2. Wait for `READY` before sending the source with no extra newline. The board allows five seconds for the payload. On a timeout or checksum error use Ctrl-C to re-synchronize.
+2. Wait for `READY` before sending the source with no extra newline. The board allows 15 seconds for the payload. On a timeout or checksum error use Ctrl-C to re-synchronize.
 3. For `run`, wait for `RUNNING`, read program output and finish on `DONE` or `ERR message`. For `save`, wait for `SAVED` or `ERR message`. A transfer compiles in a fresh session. The protocol is intended for a trusted local USB connection. The CRC detects accidental corruption and provides no authentication.

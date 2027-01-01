@@ -1,0 +1,5 @@
+// Nominal millivolts at the chip's internal temperature sensor.
+use probe;
+
+let sample = probe::measure(Adc::temp(), 3300);
+print(sample.millivolts);

@@ -1,11 +1,11 @@
 [workspace]
-members = ["firmware"]
-default-members = ["."]
+members = ["firmware", "ports/signal"]
+default-members = [".", "ports/signal"]
 resolver = "3"
 
 [package]
 name = "microrust"
-version = "0.3.0"
+version = "0.4.0"
 license = "Apache-2.0"
 edition = "2024"
 description = "Interactive Rust-style scripting on Raspberry Pi Pico"
@@ -17,6 +17,7 @@ default = ["host"]
 host = ["dep:serialport", "dep:ctrlc"]
 
 [dependencies]
+microrust-signal = { path = "ports/signal" }
 core-json = "0.4.0"
 libm = "0.2.16"
 base64 = { version = "0.22.1", default-features = false }
@@ -33,3 +34,11 @@ required-features = ["host"]
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Keep the interpreter optimized for speed while reducing board and driver code.
+[profile.firmware]
+inherits = "release"
+opt-level = "s"
+
+[profile.firmware.package.microrust]
+opt-level = 3

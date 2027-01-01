@@ -1,0 +1,7 @@
+[package]
+name = "microrust-signal"
+version = "0.4.0"
+license = "Apache-2.0"
+edition = "2024"
+description = "Bounded signal processing for integer sensor samples"
+publish = false

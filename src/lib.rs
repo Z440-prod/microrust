@@ -7,7 +7,9 @@ mod compiler;
 mod lexer;
 #[cfg(feature = "host")]
 pub use lexer::Lexer;
+pub mod network;
 pub mod peripherals;
+pub use network::Network;
 pub mod storage;
 mod types;
 mod vm;
@@ -15,9 +17,10 @@ mod vm;
 use core::fmt;
 pub use vm::{Action, Event, Mode, Value, Vm, library};
 
-/// One flash sector minus its commit page.
-pub const MAX_SOURCE: usize = 3840;
-pub const ARRAY_WORDS: usize = 512;
+/// Four flash sectors minus the commit page.
+pub const MAX_SOURCE: usize = 16_128;
+pub const SOURCE_TOO_LARGE: &str = "source exceeds 16128 bytes";
+pub const ARRAY_WORDS: usize = 1024;
 pub const LED: u8 = 255;
 pub const TEMPERATURE: u8 = 254;
 

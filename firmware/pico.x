@@ -1,7 +1,7 @@
-/* The final two sectors in the first 640 KiB store the startup script. */
+/* Reserve 32 KiB of startup storage followed by the two legacy 4 KiB sectors. */
 MEMORY {
     BOOT2 : ORIGIN = 0x10000000, LENGTH = 256
-    FLASH : ORIGIN = 0x10000100, LENGTH = 632K - 256
+    FLASH : ORIGIN = 0x10000100, LENGTH = 600K - 256
     RAM : ORIGIN = 0x20000000, LENGTH = 264K
 }
 SECTIONS {

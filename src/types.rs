@@ -21,6 +21,7 @@ pub(crate) enum Kind {
     I2c,
     Spi,
     Uart,
+    Custom(u8),
 }
 
 impl Kind {
@@ -33,6 +34,7 @@ impl Kind {
             Value::Text(..) => Self::Text,
             Value::Pin(_, mode) => Self::pin(mode),
             Value::Array(..) => Self::Array,
+            Value::Record(id, _) | Value::Variant(id, _) => Self::Custom(id),
             Value::Pwm => Self::Pwm,
             Value::I2c => Self::I2c,
             Value::Spi => Self::Spi,
@@ -87,6 +89,7 @@ impl Kind {
             Self::I2c => "expected an I2C bus",
             Self::Spi => "expected an SPI bus",
             Self::Uart => "expected a UART",
+            Self::Custom(_) => "expected a value of the declared type",
             Self::Unit | Self::Any => "unexpected value",
         }))
     }

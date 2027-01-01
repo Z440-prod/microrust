@@ -1,0 +1,29 @@
+// Read the internal ADC on a Pico. Label any fallback to the test input.
+use probe;
+
+const COUNT = 16;
+let adc = Adc::temp();
+let mut data = [0; COUNT];
+let mut filtered = [0; COUNT];
+let mut source = "adc";
+let mut status = probe::Band::Low;
+for i in 0..COUNT {
+    let sample = try {
+        probe::measure(adc, 3300)
+    } catch error {
+        source = "simulated";
+        probe::Sample::from_code(2048, 3300)
+    };
+    data[i] = sample.millivolts;
+    status = sample.band();
+}
+signal::low_pass(data, filtered, 0.25);
+let range = match status {
+    probe::Band::Low => "low",
+    probe::Band::InRange => "normal",
+    probe::Band::High => "high",
+};
+let a = json::add_str("{}", "source", source);
+let b = json::add_i32(a, "millivolts", filtered[COUNT - 1]);
+let c = json::add_str(b, "range", range);
+print(json::add_bool(c, "radio", wifi::available()));

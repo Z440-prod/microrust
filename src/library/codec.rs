@@ -37,6 +37,9 @@ impl Vm {
         let mut output = [0u8; super::text::TEXT_SIZE];
         let n = match op {
             Hex => {
+                if bytes.len() > output.len() / 2 {
+                    return Err("hex result too long");
+                }
                 let digits = b"0123456789abcdef";
                 for (byte, word) in bytes.iter().zip(output.as_chunks_mut::<2>().0.iter_mut()) {
                     word[0] = digits[(byte >> 4) as usize];

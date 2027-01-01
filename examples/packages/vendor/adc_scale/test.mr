@@ -1,0 +1,11 @@
+use adc_scale;
+
+assert(adc_scale::millivolts(0, 3300) == 0);
+assert(adc_scale::millivolts(2047, 3300) == 1649);
+assert(adc_scale::millivolts(2048, 3300) == 1650);
+assert(adc_scale::millivolts(adc_scale::MAX_CODE, 2500) == 2499);
+
+for code in 0..4096 {
+    let uv = machine::adc_uv(code, 3300000);
+    assert(adc_scale::millivolts(code, 3300) == (uv + 500) / 1000);
+}

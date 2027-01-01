@@ -4,11 +4,15 @@ use std::{fs, path::PathBuf, process::Command};
 
 const HELLO: &str = "Hello, microRust!\n1\n4\n9\n16\n";
 const TELEMETRY: &str = "{\"mean\":2048,\"packet\":\"0Af4BwgIMAg=\",\"crc16\":19786}\n";
-const BOARD_CASES: [&str; 4] = [
+const BOARD_CASES: [&str; 8] = [
     "tests/board/math.mr",
     "tests/board/samples.mr",
     "tests/board/messages.mr",
     "tests/board/clock.mr",
+    "tests/board/ports.mr",
+    "tests/board/records.mr",
+    "tests/board/control.mr",
+    "tests/board/network.mr",
 ];
 
 fn run(args: &[&str]) -> String {
@@ -177,6 +181,32 @@ fn check_accepts_hardware_code_without_running_it() {
 }
 
 #[test]
+fn bundled_monitor_is_independent_of_the_original_packages() {
+    let dest = Scratch::new("bundle");
+    let out = dest.0.join("station.mr");
+    let file = out.to_str().unwrap();
+    let monitor = "examples/packages/monitor.mr";
+    let expected =
+        "{\"source\":\"simulated\",\"millivolts\":1650,\"range\":\"normal\",\"radio\":false}\n";
+    assert_eq!(run(&["run", monitor]), expected);
+    run(&["bundle", monitor, file]);
+    let body = fs::read_to_string(file).unwrap();
+    assert_eq!(body.matches("mod adc_scale {").count(), 1);
+    assert_eq!(body.matches("mod probe {").count(), 1);
+    assert!(!body.contains("use probe;"));
+    assert_eq!(run(&["run", file]), expected);
+    failure(&["bundle", "examples/hello.mr", file]);
+    assert_eq!(fs::read_to_string(file).unwrap(), body);
+    dest.write("invalid.mr", "print(unknown);");
+    failure(&[
+        "bundle",
+        dest.0.join("invalid.mr").to_str().unwrap(),
+        dest.0.join("bad.mr").to_str().unwrap(),
+    ]);
+    assert!(!dest.0.join("bad.mr").exists());
+}
+
+#[test]
 fn board_cases_cover_the_complete_native_catalog() {
     let mut source = String::new();
     for path in BOARD_CASES {
@@ -195,7 +225,7 @@ fn board_cases_cover_the_complete_native_catalog() {
 }
 
 #[test]
-#[ignore = "interrupts MICRORUST_PORT and exercises the 0.3.0 standard library"]
+#[ignore = "interrupts MICRORUST_PORT and exercises the standard library and author APIs"]
 fn usb_standard_library() {
     let device =
         std::env::var("MICRORUST_PORT").expect("set MICRORUST_PORT to a microRust console");
@@ -204,8 +234,27 @@ fn usb_standard_library() {
     }
     let demo = "examples/environment/demo.mr";
     assert_eq!(run(&["send", &device, demo]), run(&["run", demo]));
+    assert_eq!(
+        run(&["send", &device, "examples/packages/main.mr"]),
+        "1650\n"
+    );
+    let mv = run(&["send", &device, "examples/packages/onboard.mr"]);
+    assert!((0..=3300).contains(&mv.trim().parse::<i32>().unwrap()));
+    let output = run(&["send", &device, "examples/packages/monitor.mr"]);
+    assert!(
+        output.starts_with("{\"source\":\"adc\",\"millivolts\":"),
+        "{output}"
+    );
+    assert!(output.contains("\"range\":\"normal\""), "{output}");
+    for package in ["probe/test.mr", "probe/test_limits.mr", "adc_scale/test.mr"] {
+        let test = format!("examples/packages/vendor/{package}");
+        assert_eq!(run(&["send", &device, &test]), "");
+    }
     let project = Scratch::new("usb-modules");
     let entry = project.0.join("main.mr");
+    run(&["add", "bme280", project.0.to_str().unwrap()]);
+    project.write("main.mr", "mod bme280;\nprint(\"OK\");");
+    assert_eq!(run(&["send", &device, entry.to_str().unwrap()]), "OK\n");
     for item in fs::read_dir("libraries").unwrap() {
         let path = item.unwrap().path();
         if path.extension().is_none_or(|s| s != "mr") {

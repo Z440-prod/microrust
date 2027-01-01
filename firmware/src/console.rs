@@ -11,23 +11,32 @@ use embassy_rp::{
 use embassy_time::{Duration, Timer, with_timeout};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, Receiver, Sender};
 use heapless::{Deque, String};
-use microrust::{Action, Error, Event, MAX_SOURCE, Value, Vm, incomplete, storage};
+use microrust::{
+    Action, Error, Event, MAX_SOURCE, SOURCE_TOO_LARGE, Value, Vm, incomplete, storage,
+};
 use static_cell::ConstStaticCell;
 
 type Tx = Sender<'static, Usb>;
+// Buffered only while a script runs. The CLI waits for READY before uploading.
+type Pending = Deque<u8, 4096>;
 const FLASH_SIZE: usize = if cfg!(feature = "pico") {
     2 << 20
 } else {
     4 << 20
 };
 type Store = Flash<'static, FLASH, Blocking, FLASH_SIZE>;
-// These sectors precede the default MicroPython filesystem on each target.
-const BASE: u32 = if cfg!(feature = "pico") {
+// The two writable slots immediately precede the read-only 0.3.0 sectors.
+const LEGACY_BASE: u32 = if cfg!(feature = "pico") {
     632 * 1024
 } else if cfg!(feature = "pico2") {
     1016 * 1024
 } else {
     1528 * 1024
+};
+const _: () = {
+    let linked_kib = if cfg!(feature = "pico") { 600 } else { 984 };
+    assert!(LEGACY_BASE - storage::WRITABLE_BYTES >= linked_kib * 1024);
+    assert!(LEGACY_BASE as usize + 8192 <= FLASH_SIZE);
 };
 const HELP: &str = "let led = Pin::led();  led.toggle();  led.read()\r\n\
 :info  :mem  :reset  :run  :show  :unsave  :bootsel\r\n\
@@ -38,7 +47,7 @@ struct Input {
     packet: [u8; 64],
     offset: usize,
     len: usize,
-    queued: Deque<u8, MAX_SOURCE>,
+    queued: &'static mut Pending,
     discard: bool,
 }
 
@@ -119,9 +128,12 @@ async fn send(tx: &mut Tx, message: &str) {
 }
 
 async fn error(tx: &mut Tx, message: impl Display) {
-    let mut line = String::<160>::new();
-    let _ = write!(line, "\x1eERR {message}\r\n");
-    send(tx, &line).await;
+    let mut line = String::<240>::new();
+    if write!(line, "\x1eERR {message}\r\n").is_ok() {
+        send(tx, &line).await;
+    } else {
+        send(tx, "\x1eERR message too long\r\n").await;
+    }
 }
 
 async fn execute(vm: &mut Vm, board: &mut Board<'_>, tx: &mut Tx) -> Result<(), Error> {
@@ -135,7 +147,7 @@ async fn execute(vm: &mut Vm, board: &mut Board<'_>, tx: &mut Tx) -> Result<(), 
                     send(tx, text).await;
                     send(tx, "\r\n").await;
                 } else if tx.dtr() {
-                    let mut line = String::<64>::new();
+                    let mut line = String::<128>::new();
                     writeln!(line, "{}\r", vm.display(v)).map_err(|_| Error {
                         at: vm.position(),
                         message: "output too long",
@@ -144,10 +156,22 @@ async fn execute(vm: &mut Vm, board: &mut Board<'_>, tx: &mut Tx) -> Result<(), 
                 }
                 Value::Unit
             }
-            Event::Io(action) => board.perform(action, vm).await.map_err(|message| Error {
-                at: vm.position(),
-                message,
-            })?,
+            Event::Io(action) => match board.perform(action, vm).await {
+                Ok(value) => value,
+                Err(message) if vm.io_error(message) => {
+                    board.stop().await.map_err(|message| Error {
+                        at: vm.position(),
+                        message,
+                    })?;
+                    Value::Unit
+                }
+                Err(message) => {
+                    return Err(Error {
+                        at: vm.position(),
+                        message,
+                    });
+                }
+            },
         };
         // Include synchronous I/O loops in cooperative scheduling.
         yield_now().await;
@@ -160,11 +184,15 @@ async fn run(vm: &mut Vm, board: &mut Board<'_>, tx: &mut Tx, input: &mut Input,
     }
     match select(input.interrupt(), execute(vm, board, tx)).await {
         Either::First(reason) => {
-            board.stop();
+            if let Err(e) = board.stop().await {
+                error(tx, e).await;
+            }
             error(tx, reason).await;
         }
         Either::Second(Err(e)) => {
-            board.stop();
+            if let Err(cleanup) = board.stop().await {
+                error(tx, cleanup).await;
+            }
             error(tx, e).await;
         }
         Either::Second(Ok(())) if upload => send(tx, "\x1eDONE\r\n").await,
@@ -199,6 +227,8 @@ pub async fn serve(
 ) -> ! {
     let mut board = hardware.session();
     static VM: ConstStaticCell<Vm> = ConstStaticCell::new(Vm::new());
+    static SOURCE: ConstStaticCell<[u8; MAX_SOURCE]> = ConstStaticCell::new([0; MAX_SOURCE]);
+    static QUEUE: ConstStaticCell<Pending> = ConstStaticCell::new(Deque::new());
     let vm = VM.take();
     let (mut tx, rx) = serial.split();
     let mut input = Input {
@@ -206,11 +236,11 @@ pub async fn serve(
         packet: [0; 64],
         offset: 0,
         len: 0,
-        queued: Deque::new(),
+        queued: QUEUE.take(),
         discard: false,
     };
-    let mut buf = [0; MAX_SOURCE];
-    if let Ok(source) = storage::load(flash, BASE, &mut buf)
+    let buf = SOURCE.take();
+    if let Ok(source) = storage::load(flash, LEGACY_BASE, buf)
         && !source.is_empty()
         && select(input.interrupt(), Timer::after_millis(750))
             .await
@@ -239,8 +269,10 @@ pub async fn serve(
                 used = 0;
                 overflow = false;
                 if byte == 4 {
+                    if let Err(e) = board.release().await {
+                        error(&mut tx, e).await;
+                    }
                     vm.clear();
-                    board.release();
                     board = hardware.session();
                 }
                 send(&mut tx, "\r\nmr> ").await;
@@ -267,7 +299,7 @@ pub async fn serve(
             }
         }
         if overflow {
-            error(&mut tx, "source exceeds 3840 bytes").await;
+            error(&mut tx, SOURCE_TOO_LARGE).await;
             used = 0;
             overflow = false;
             continue;
@@ -290,9 +322,12 @@ pub async fn serve(
             ":hello" => send(&mut tx, "\x1emicroRust/1\r\n").await,
             ":help" => send(&mut tx, HELP).await,
             ":mem" => {
-                let mut line = String::<160>::new();
-                let _ = write!(line, "{}\r\n", vm.resources());
-                send(&mut tx, &line).await;
+                let mut line = String::<240>::new();
+                if write!(line, "{}\r\n", vm.resources()).is_ok() {
+                    send(&mut tx, &line).await;
+                } else {
+                    error(&mut tx, "resource report too long").await;
+                }
             }
             ":info" => {
                 let mut info = String::<160>::new();
@@ -312,28 +347,33 @@ pub async fn serve(
                 }
             }
             ":reset" => {
+                if let Err(e) = board.release().await {
+                    error(&mut tx, e).await;
+                }
                 vm.clear();
-                board.release();
                 board = hardware.session();
             }
             ":bootsel" => embassy_rp::rom_data::reset_to_usb_boot(0, 0),
-            ":unsave" => match storage::save(flash, BASE, "") {
+            ":unsave" => match storage::save(flash, LEGACY_BASE, "") {
                 Ok(()) => send(&mut tx, "Startup disabled\r\n").await,
                 Err(e) => error(&mut tx, e).await,
             },
             ":show" | ":run" => {
                 let show = command == ":show";
-                match storage::load(flash, BASE, &mut buf) {
+                match storage::load(flash, LEGACY_BASE, buf) {
                     Ok("") => send(&mut tx, "No startup program\r\n").await,
                     Ok(source) if show => {
                         send(&mut tx, source).await;
                         send(&mut tx, "\r\n").await;
                     }
                     Ok(source) => {
+                        let released = board.release().await;
                         vm.clear();
-                        board.release();
                         board = hardware.session();
-                        run_source(vm, &mut board, &mut tx, &mut input, source).await;
+                        match released {
+                            Ok(()) => run_source(vm, &mut board, &mut tx, &mut input, source).await,
+                            Err(e) => error(&mut tx, e).await,
+                        }
                     }
                     Err(e) => error(&mut tx, e).await,
                 }
@@ -345,7 +385,7 @@ pub async fn serve(
                 };
                 send(&mut tx, "\x1eREADY\r\n").await;
                 let data = &mut buf[..len];
-                let received = with_timeout(Duration::from_secs(5), input.upload(data, crc))
+                let received = with_timeout(Duration::from_secs(15), input.upload(data, crc))
                     .await
                     .unwrap_or(Err("upload timed out"));
                 if let Err(e) = received {
@@ -359,21 +399,23 @@ pub async fn serve(
                     error(&mut tx, "expected UTF-8").await;
                     continue;
                 };
+                let released = board.release().await;
                 vm.clear();
+                board = hardware.session();
+                if let Err(e) = released {
+                    error(&mut tx, e).await;
+                    continue;
+                }
                 match vm.compile(source) {
                     Err(e) => error(&mut tx, e).await,
                     Ok(()) if save => {
-                        match storage::save(flash, BASE, source) {
+                        match storage::save(flash, LEGACY_BASE, source) {
                             Ok(()) => send(&mut tx, "\x1eSAVED\r\n").await,
                             Err(e) => error(&mut tx, e).await,
                         }
                         vm.clear();
                     }
-                    Ok(()) => {
-                        board.release();
-                        board = hardware.session();
-                        run(vm, &mut board, &mut tx, &mut input, true).await;
-                    }
+                    Ok(()) => run(vm, &mut board, &mut tx, &mut input, true).await,
                 }
             }
             _ if command.starts_with(':') => error(&mut tx, "unknown command; try :help").await,

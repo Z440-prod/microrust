@@ -55,18 +55,31 @@ impl<'a> Lexer<'a> {
             return Ok(Token { text: "", pos });
         };
         let mut n = 1;
-        if first.is_ascii_alphanumeric() || first == b'_' {
-            while n < bytes.len() && (bytes[n].is_ascii_alphanumeric() || bytes[n] == b'_') {
+        if first.is_ascii_digit() && !s.starts_with("0x") && !s.starts_with("0b") {
+            while bytes
+                .get(n)
+                .is_some_and(|c| c.is_ascii_digit() || *c == b'_')
+            {
                 n += 1;
             }
-            if first.is_ascii_digit()
-                && bytes.get(n) == Some(&b'.')
-                && bytes.get(n + 1).is_some_and(u8::is_ascii_digit)
-            {
-                n += 2;
-                while n < bytes.len() && bytes[n].is_ascii_digit() {
+            if bytes.get(n) == Some(&b'.') && bytes.get(n + 1).is_some_and(u8::is_ascii_digit) {
+                n += 1;
+                while bytes.get(n).is_some_and(u8::is_ascii_digit) {
                     n += 1;
                 }
+            }
+            if matches!(bytes.get(n), Some(b'e' | b'E')) {
+                n += 1;
+                if matches!(bytes.get(n), Some(b'+' | b'-')) {
+                    n += 1;
+                }
+                while bytes.get(n).is_some_and(u8::is_ascii_digit) {
+                    n += 1;
+                }
+            }
+        } else if first.is_ascii_alphanumeric() || first == b'_' {
+            while n < bytes.len() && (bytes[n].is_ascii_alphanumeric() || bytes[n] == b'_') {
+                n += 1;
             }
         } else if first == b'"' {
             loop {
@@ -88,11 +101,14 @@ impl<'a> Lexer<'a> {
             }
         } else if !b"{}[]();,:.+-*/%!=<>&|^~".contains(&first) {
             return Err(pos.error("unexpected character"));
+        } else if matches!(bytes.get(..3), Some(b"<<=" | b">>=")) {
+            n = 3;
         } else if matches!(
             bytes.get(..2),
             Some(
                 b"::"
                     | b"->"
+                    | b"=>"
                     | b".."
                     | b"=="
                     | b"!="
@@ -105,6 +121,9 @@ impl<'a> Lexer<'a> {
                     | b"*="
                     | b"/="
                     | b"%="
+                    | b"&="
+                    | b"|="
+                    | b"^="
                     | b"<<"
                     | b">>"
             )

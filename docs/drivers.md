@@ -8,7 +8,7 @@ microrust libs tmp102
 microrust add tmp102 sensor
 ```
 
-Replace `sensor/main.mr` with the [TMP102 example](#tmp102-temperature), then run `microrust check sensor/main.mr`. After wiring and [preparing the board](boards.md), run `microrust send sensor/main.mr`. For another driver, change the name in `libs` and `add`. Import each helper once with `mod name;`. The [source](../libraries/) shares the caller’s scope. Leave the prefixed working arrays alone. Combined source, comments and whitespace must fit in 3,840 bytes.
+Replace `sensor/main.mr` with the [TMP102 example](#tmp102-temperature), then run `microrust check sensor/main.mr`. After wiring and [preparing the board](boards.md), run `microrust send sensor/main.mr`. For another driver, change the name in `libs` and `add`. Import each helper once with `mod name;`. The [source](../libraries/) shares the caller’s scope. Leave the prefixed working arrays alone. Combined source, comments and whitespace must fit in 16,128 bytes. For a Bosch pressure and temperature sensor, use `microrust add bme280 sensor` and follow the [BME280 and BMP280 example](../examples/environment/).
 
 The [VM tests](../tests/drivers.rs) exercise every module with simulated transfers or timed button samples. Run them with `cargo test --locked --test drivers`. These checks cover protocol bytes and conversion formulas. Electrical operation, timing on physical parts and individual module calibration remain unverified.
 
